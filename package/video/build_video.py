@@ -119,26 +119,35 @@ def build_video_objects(
 
     # Heap-allocate IrisMedia's 149 KiB static gTable[8] + gRing[256] so __DATA fits inside the prelink budget.
     media_src = (iris_kern / 'IrisMedia.cpp').read_text()
-    media_src = media_src.replace(
-        'Media gTable[MaxSessions];\nuint32_t gNextId = 1;\nNote gRing[RingSize];',
-        'Media *gTable = nullptr;\nuint32_t gNextId = 1;\nNote *gRing = nullptr;\n'
-        'static bool ensureMediaHeap() {\n'
-        '    if (!gTable) gTable = static_cast<Media *>(IOMallocZeroData(sizeof(Media) * MaxSessions));\n'
-        '    if (!gRing) gRing = static_cast<Note *>(IOMallocZeroData(sizeof(Note) * RingSize));\n'
-        '    return gTable && gRing;\n'
-        '}',
-        1,
-    )
-    media_src = media_src.replace(
-        '    for (Media &m : gTable) if (m.used && m.id == id) return &m;',
-        '    if (!gTable) return nullptr;\n    for (unsigned i = 0; i < MaxSessions; ++i) if (gTable[i].used && gTable[i].id == id) return &gTable[i];',
-        1,
-    )
-    media_src = media_src.replace(
-        '    for (Media &candidate : gTable) if (!candidate.used) { m = &candidate; break; }',
-        '    if (ensureMediaHeap()) for (unsigned i = 0; i < MaxSessions; ++i) if (!gTable[i].used) { m = &gTable[i]; break; }',
-        1,
-    )
+    for old, new in (
+        (
+            'Media gTable[MaxSessions];\nuint32_t gNextId = 1;\nNote gRing[RingSize];',
+            'Media *gTable = nullptr;\nuint32_t gNextId = 1;\nNote *gRing = nullptr;\n'
+            'static bool ensureMediaHeap() {\n'
+            '    if (!gTable) gTable = static_cast<Media *>(IOMallocZeroData(sizeof(Media) * MaxSessions));\n'
+            '    if (!gRing) gRing = static_cast<Note *>(IOMallocZeroData(sizeof(Note) * RingSize));\n'
+            '    return gTable && gRing;\n'
+            '}',
+        ),
+        (
+            '    for (Media &m : gTable) if (m.used && m.id == id) return &m;',
+            '    if (!gTable) return nullptr;\n    for (unsigned i = 0; i < MaxSessions; ++i) if (gTable[i].used && gTable[i].id == id) return &gTable[i];',
+        ),
+        (
+            '    if (gHead - gTail >= RingSize) {',
+            '    if (!gRing || gHead - gTail >= RingSize) {',
+        ),
+        (
+            '        while (gHead == gTail) IOLockSleep(l, &gRing, THREAD_UNINT);',
+            '        while (!gRing || gHead == gTail) IOLockSleep(l, &gRing, THREAD_UNINT);',
+        ),
+        (
+            '    for (Media &candidate : gTable) if (!candidate.used) { m = &candidate; break; }',
+            '    if (ensureMediaHeap()) for (unsigned i = 0; i < MaxSessions; ++i) if (!gTable[i].used) { m = &gTable[i]; break; }',
+        ),
+    ):
+        require(media_src.count(old) == 1, f'IrisMedia.cpp layout changed near {old!r}')
+        media_src = media_src.replace(old, new, 1)
     media_heap_cpp = video_out / 'IrisMediaHeap.cpp'
     media_heap_cpp.write_text(media_src)
 

@@ -69,12 +69,8 @@ include_dirs = ["soc:dts"]
 config = "iceland"
 dsc = "Platforms/OnePlus/icelandPkg/iceland.dsc"
 fd = "Build/icelandPkg/{target}_CLANGPDB/FV/SILICIUM_UEFI.fd"
-submodules = [
-  "Common/Mu",
-  "Common/Mu_OEM_Sample",
-  "Silicium-ACPI",
-  "Silicon/Silicium/OpensslPkg/Library/OpensslLib/openssl",
-]
+# Populated externally by macos-lab.yml (pma120-pinned standalone clones); keeping empty avoids git submodule update clobbering them.
+submodules = []
 packages = [
   "{uefi}",
   "{uefi}/Platforms/OnePlus",

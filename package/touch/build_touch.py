@@ -3,6 +3,8 @@
 import json
 import os
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 
@@ -102,6 +104,10 @@ def build_touch_objects(
     hid_slots = [(int(t, 16), int(d, 16)) for t, d in hid_abi['slots']]
     hid_pure = {i for i, (t, _) in enumerate(hid_slots) if t == pure_target}
 
+    def copy_if_changed(src: Path, dst: Path):
+        if not dst.is_file() or dst.read_bytes() != src.read_bytes():
+            shutil.copyfile(src, dst)
+
     iohid_src = (tree / 'refer/IOHIDFamily').resolve()
     require((iohid_src / 'IOHIDFamily/IOHIDDevice.h').is_file(), f'Missing IOHIDFamily at {iohid_src}')
     hid_inc = touch_out / 'include'
@@ -112,18 +118,30 @@ def build_touch_objects(
         dst = hid_inc / dst_sub
         dst.mkdir(parents=True, exist_ok=True)
         for h in sorted(src_sub.glob('*.h')):
-            target_h = dst / h.name
-            if not target_h.exists():
-                shutil.copyfile(h, target_h)
-    macos_sdk_env = os.environ.get('ICELAND_MACOS_SDK')
-    macos_sdk = Path(macos_sdk_env) if macos_sdk_env else (Path.home() / 'droidvm-build/macos/toolchains/sdks/MacOSX26.1.sdk')
+            copy_if_changed(h, dst / h.name)
+    macos_sdk_env = os.environ.get('ICELAND_MACOS_SDK', '').strip()
+    if macos_sdk_env:
+        macos_sdk = Path(macos_sdk_env)
+    elif sys.platform == 'darwin':
+        macos_sdk = Path(subprocess.check_output(
+            ['xcrun', '--sdk', 'macosx', '--show-sdk-path'], text=True
+        ).strip())
+    else:
+        macos_sdk = Path.home() / 'droidvm-build/macos/toolchains/sdks/MacOSX26.1.sdk'
+    tc_candidates = (
+        macos_sdk / 'usr/include/TargetConditionals.h',
+        tree / '.cache/fakeroot/usr/include/TargetConditionals.h',
+        tree / 'scripts/linux/TargetConditionals.h',
+    )
+    tc_src = next((p for p in tc_candidates if p.is_file()), None)
+    require(tc_src is not None, f'Missing TargetConditionals.h (checked {tc_candidates})')
+    copy_if_changed(tc_src, hid_inc / 'TargetConditionals.h')
     macos_sdk_kernel_hdr = macos_sdk / 'System/Library/Frameworks/Kernel.framework/Versions/A/Headers'
     gfx_hdr = macos_sdk_kernel_hdr / 'IOKit/graphics/IOGraphicsTypes.h'
     if gfx_hdr.is_file():
         gfx_dst = hid_inc / 'IOKit/graphics'
         gfx_dst.mkdir(parents=True, exist_ok=True)
-        if not (gfx_dst / 'IOGraphicsTypes.h').exists():
-            shutil.copyfile(gfx_hdr, gfx_dst / 'IOGraphicsTypes.h')
+        copy_if_changed(gfx_hdr, gfx_dst / 'IOGraphicsTypes.h')
 
     sdk_kernel_hdr = macos_sdk_kernel_hdr if macos_sdk_kernel_hdr.is_dir() else (tree / '.cache/fakeroot/System/Library/Frameworks/Kernel.framework/Versions/A/Headers')
     sdk_usr_hdr = tree / '.cache/fakeroot/usr/include'
@@ -132,7 +150,7 @@ def build_touch_objects(
         '-I', str(hid_inc),
         '-I', str(touch_dir),
         '-idirafter', str(sdk_kernel_hdr),
-        '-idirafter', str(sdk_usr_hdr),
+        *(('-idirafter', str(sdk_usr_hdr)) if sdk_usr_hdr.is_dir() else ()),
         '-Wno-deprecated-enum-enum-conversion',
     )
     hid_obj = touch_out / 'NativeHidInput.o'

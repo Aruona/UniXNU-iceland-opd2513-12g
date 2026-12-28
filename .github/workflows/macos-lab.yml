@@ -88,7 +88,7 @@ jobs:
       UNIXNU_UEFI: ${{ github.workspace }}/uefi-iceland
       HOMEBREW_NO_AUTO_UPDATE: 1
       GITHUB_TOKEN: ${{ github.token }}
-      UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+      UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID || '00000001' }}
       UNIXNU_LAB_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD }}
       ICELAND_ALLOW_FW_MISMATCH: ${{ inputs.allow_fw_mismatch && '1' || '0' }}
       NATIVE_METAL_DIR: ${{ github.workspace }}/NativeMetal
@@ -210,8 +210,17 @@ jobs:
       - name: Drop clang warning flags removed in Xcode 26.6
         run: |
           python3 - <<'PY'
+          import ast, re
           from pathlib import Path
           flags = ('-Wno-unnecessary-virtual-specifier', '-Wno-unused-but-set-global')
+          flag_alt = '|'.join(re.escape(f) for f in flags)
+          py_tuple_2_after = re.compile(rf"""(?<![A-Za-z0-9_.\]\)])\(\s*(['"])(?:{flag_alt})\1[ \t]*,[ \t\r\n]*([^,\[\]()\r\n]+?)[ \t\r\n]*\)""")
+          py_tuple_2_before = re.compile(rf"""(?<![A-Za-z0-9_.\]\)])\(\s*([^,\[\]()\r\n]+?)[ \t]*,[ \t\r\n]*(['"])(?:{flag_alt})\2[ \t\r\n]*\)""")
+          py_elem_after = re.compile(rf"""(['"])(?:{flag_alt})\1[ \t]*,[ \t]*(?:\r?\n[ \t]*)?""")
+          py_elem_before = re.compile(rf"""[ \t]*,[ \t]*(?:\r?\n[ \t]*)?(['"])(?:{flag_alt})\1""")
+          py_elem_solo = re.compile(rf"""(?<=\[)[ \t]*(['"])(?:{flag_alt})\1[ \t]*(?=\])|(?<=\()[ \t]*(['"])(?:{flag_alt})\2[ \t]*(?=\))""")
+          override_flag = re.compile(rf"""[ \t]*\+(?:{flag_alt})(?![A-Za-z0-9_-])""")
+          inline_flag = re.compile(rf"""[ \t]+(?:{flag_alt})(?![A-Za-z0-9_-])|(?<![A-Za-z0-9_-])(?:{flag_alt})[ \t]+|(?<![A-Za-z0-9_-])(?:{flag_alt})(?![A-Za-z0-9_-])""")
           for root in (Path('UniXNU'), Path('UniXNU-sheng'), Path('device')):
               for p in root.rglob('*'):
                   if not p.is_file():
@@ -222,10 +231,20 @@ jobs:
                       text = p.read_text(encoding='utf-8')
                   except Exception:
                       continue
+                  if not any(flag in text for flag in flags):
+                      continue
                   new = text
-                  for flag in flags:
-                      new = new.replace(flag, '')
+                  if p.suffix == '.py':
+                      new = py_tuple_2_after.sub(r'(\2,)', new)
+                      new = py_tuple_2_before.sub(r'(\1,)', new)
+                      new = py_elem_after.sub('', new)
+                      new = py_elem_before.sub('', new)
+                      new = py_elem_solo.sub('', new)
+                  new = override_flag.sub('', new)
+                  new = inline_flag.sub('', new)
                   if new != text:
+                      if p.suffix == '.py':
+                          ast.parse(new, filename=str(p))
                       p.write_text(new, encoding='utf-8')
                       print('stripped', p)
           print('clang flag strip done')
@@ -300,6 +319,56 @@ jobs:
             git -C UniXNU apply "$GITHUB_WORKSPACE/device/overlays/core-embed-payload-ramdiskdxe.patch"
           fi
 
+      - name: Compute deterministic cache metadata
+        id: cache-meta
+        env:
+          CACHE_CORE_REF: ${{ inputs.core_ref }}
+          CACHE_NM_REF: ${{ inputs.nativemetal_ref }}
+          CACHE_NM_ENABLED: ${{ inputs.enable_native_metal }}
+          CACHE_CFG_HASH: ${{ hashFiles('device/board.toml', 'device/.github/workflows/macos-lab.yml') }}
+          CACHE_RUNNER_OS: ${{ runner.os }}
+          CACHE_RUNNER_LABEL: ${{ inputs.runner }}
+        run: |
+          python3 - <<'PY'
+          import os, re, tomllib
+          from pathlib import Path
+          cfg = tomllib.loads(Path('device/board.toml').read_text(encoding='utf-8'))
+          data_gib = str(cfg['payload']['runtime']['data_gib'])
+          sanitize = lambda s: re.sub(r'[^A-Za-z0-9._-]+', '-', s).strip('-') or 'none'
+          core_ref = sanitize(os.environ['CACHE_CORE_REF'])
+          nm_ref = sanitize(os.environ['CACHE_NM_REF'])
+          nm_enabled = sanitize(os.environ['CACHE_NM_ENABLED'])
+          cfg_hash = sanitize(os.environ['CACHE_CFG_HASH'])
+          os_name = sanitize(os.environ['CACHE_RUNNER_OS'])
+          runner_label = sanitize(os.environ['CACHE_RUNNER_LABEL'])
+          inputs_prefix = f'iceland-12g-inputs-v1-{os_name}-{runner_label}-{core_ref}-data{data_gib}-'
+          inputs_data_prefix = f'{inputs_prefix}{nm_ref}-'
+          inputs_key = f'{inputs_data_prefix}{cfg_hash}'
+          build_prefix = f'iceland-12g-build-v1-{os_name}-{runner_label}-{core_ref}-'
+          build_base = f'{build_prefix}{nm_ref}-nm{nm_enabled}-data{data_gib}-{cfg_hash}'
+          with Path(os.environ['GITHUB_OUTPUT']).open('a', encoding='utf-8') as out:
+              out.write(f'inputs_prefix={inputs_prefix}\n')
+              out.write(f'inputs_data_prefix={inputs_data_prefix}\n')
+              out.write(f'inputs_key={inputs_key}\n')
+              out.write(f'build_prefix={build_prefix}\n')
+              out.write(f'build_partial_key={build_base}-partial\n')
+              out.write(f'build_key={build_base}-complete\n')
+          PY
+
+      - name: Restore build inputs
+        id: inputs-cache
+        uses: actions/cache/restore@v4
+        with:
+          key: ${{ steps.cache-meta.outputs.inputs_key }}
+          restore-keys: |
+            ${{ steps.cache-meta.outputs.inputs_data_prefix }}
+            ${{ steps.cache-meta.outputs.inputs_prefix }}
+          path: |
+            UniXNU/out/feeds
+            UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/runtime/data.dbr
+            device/.cache/firmware
+            ~/Library/Caches/Homebrew
+
       - name: Stage firmware and vendor DXE into the build tree
         run: |
           mkdir -p device/.cache/firmware
@@ -368,8 +437,14 @@ jobs:
               t = t.replace('0x8C0000000..0xBFFDA0000 (13309.6 MiB, leaves 124 KiB margin below 0xBFFDBF000 firmware reserve)',
                             '0x8C0000000..0xAFFDA0000 (9213.6 MiB, 12 GB unit high window; live DT top 0xB00000000)')
           assert '0x23FDA0000ULL' in t and '0x33FDA0000ULL' not in t
+          if '0xA70FF000' not in t:
+              anchor = '  {"PIL_Reserved",       0x8AA00000, 0x1BA00000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},\n'
+              mailbox_entry = '  {"UniXNU_Mailbox",     0xA70FF000, 0x00001000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK_XN},\n'
+              assert anchor in t, 'PIL_Reserved anchor missing in MemoryMapLib.c'
+              t = t.replace(anchor, anchor + mailbox_entry, 1)
+          assert '0xA70FF000' in t
           mm.write_text(t, encoding='utf-8')
-          print('MemoryMapLib High_RAM capped to 12GB unit end 0xAFFDA0000')
+          print('MemoryMapLib High_RAM capped to 12GB unit end 0xAFFDA0000 and 0xA70FF000 mailbox mapped')
           PY
           git -C uefi-iceland apply "$GITHUB_WORKSPACE/device/overlays/uefi-bootshim-mailbox-pma120.patch"
           echo "BootShim mailbox patch applied"
@@ -393,18 +468,6 @@ jobs:
           PYTHON
           rustup toolchain install 1.98.0 --profile minimal --component rust-src
 
-      - name: Restore build inputs
-        id: build-cache
-        uses: actions/cache/restore@v4
-        with:
-          key: iceland-12g-macos27-build-v1-${{ runner.os }}-${{ github.run_id }}
-          restore-keys: iceland-12g-macos27-build-v1-${{ runner.os }}-
-          path: |
-            UniXNU/out/feeds
-            UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/.cache/xnu-work
-            UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/runtime/data.dbr
-            device/.cache/firmware
-
       - name: Configure NativeMetal GPU mode
         run: |
           if [ "${{ inputs.enable_native_metal }}" = "true" ]; then
@@ -421,11 +484,23 @@ jobs:
           fi
 
       - name: Prepare installation
+        id: prepare-install
         working-directory: UniXNU
         run: |
           ./unixnu defconfig iceland_macos_defconfig -D ../device --os macos-27
           ./unixnu fetch --os macos-27
           python3 ../device/scripts/prepare-macos-install.py
+
+      - name: Save build inputs
+        if: steps.inputs-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          key: ${{ steps.cache-meta.outputs.inputs_key }}
+          path: |
+            UniXNU/out/feeds
+            UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/runtime/data.dbr
+            device/.cache/firmware
+            ~/Library/Caches/Homebrew
 
       - name: Stage Adreno740 headers into assembled tree
         run: |
@@ -440,6 +515,27 @@ jobs:
           fi
           ls -la "$TREE/drivers/Adreno740/NativeAdrenoABI.h" "$TREE/drivers/GopFramebuffer/NativeGOPWire.h"
 
+      - name: Restore build outputs
+        id: build-cache
+        uses: actions/cache/restore@v4
+        with:
+          key: ${{ steps.cache-meta.outputs.build_key }}
+          restore-keys: |
+            ${{ steps.cache-meta.outputs.build_partial_key }}
+            ${{ steps.cache-meta.outputs.build_prefix }}
+          path: |
+            UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/.cache/mesa-work
+            UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/.cache/mesa-tools
+            UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/.cache/mesa-venv
+            UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/build/mesa-compiler-host
+            UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/build/mesa-tu-macos27
+            UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/build/native-metal-v2-work
+            UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/build/native-metal-plugin-macos27
+            UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/build/native-metal-air-seed-macos27
+            ~/unixnu-out/iceland/ath12k-wifi-macos27
+            UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/.cache/xnu-work
+            UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/xnu-inputs.json
+
       - name: Build Ath12kWifi kernel objects
         run: |
           mkdir -p "$HOME/unixnu-out/iceland"
@@ -453,6 +549,43 @@ jobs:
         id: build-images
         working-directory: device
         run: scripts/package.sh --os macos-27 --uefi ../uefi-iceland
+
+      - name: Save build outputs (complete)
+        if: steps.build-images.outcome == 'success' && steps.build-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          key: ${{ steps.cache-meta.outputs.build_key }}
+          path: |
+            UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/.cache/mesa-work
+            UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/.cache/mesa-tools
+            UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/.cache/mesa-venv
+            UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/build/mesa-compiler-host
+            UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/build/mesa-tu-macos27
+            UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/build/native-metal-v2-work
+            UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/build/native-metal-plugin-macos27
+            UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/build/native-metal-air-seed-macos27
+            ~/unixnu-out/iceland/ath12k-wifi-macos27
+            UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/.cache/xnu-work
+            UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/xnu-inputs.json
+
+      - name: Save build outputs (partial on failure)
+        if: (success() || failure()) && steps.prepare-install.outcome == 'success' && steps.build-images.outcome != 'success' && steps.build-cache.outputs.cache-hit != 'true' && steps.build-cache.outputs.cache-matched-key != steps.cache-meta.outputs.build_partial_key
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          key: ${{ steps.cache-meta.outputs.build_partial_key }}
+          path: |
+            UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/.cache/mesa-work
+            UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/.cache/mesa-tools
+            UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/.cache/mesa-venv
+            UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/build/mesa-compiler-host
+            UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/build/mesa-tu-macos27
+            UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/build/native-metal-v2-work
+            UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/build/native-metal-plugin-macos27
+            UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/build/native-metal-air-seed-macos27
+            ~/unixnu-out/iceland/ath12k-wifi-macos27
+            UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/.cache/xnu-work
+            UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/xnu-inputs.json
 
       - name: Free disk space for the userdata image
         if: inputs.root_storage
@@ -522,13 +655,3 @@ jobs:
           name: build-logs
           path: UniXNU/out/iceland/*/*/logs/*.log
           retention-days: 1
-      - name: Save build inputs
-        if: always() && steps.build-images.outcome == 'success' && steps.build-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          key: iceland-12g-macos27-build-v1-${{ runner.os }}-${{ github.run_id }}
-          path: |
-            UniXNU/out/feeds
-            UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/.cache/xnu-work
-            UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/runtime/data.dbr
-            device/.cache/firmware

@@ -199,7 +199,7 @@ jobs:
           print('clang flag strip done')
           PY
 
-      - name: Patch NativeMetal out-of-tree compatibility (emitter.cpp / ir3_pipeline.cpp)
+      - name: Patch NativeMetal out-of-tree compatibility (emitter.cpp / ir3_pipeline.cpp / NativeAdrenoMetalV2.mm)
         run: |
           python3 -c '
           from pathlib import Path
@@ -239,6 +239,16 @@ jobs:
                   text = text.replace(target, "    // nir_lower_small_const_arrays is absent in upstream Mesa 85fda3b3; local arrays are lowered below.\n", 1)
                   ir3.write_text(text, encoding="utf-8")
                   print("Disabled unavailable nir_lower_small_const_arrays call in ir3_pipeline.cpp")
+          mm = Path("NativeMetal/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm")
+          if mm.is_file():
+              text = mm.read_text(encoding="utf-8")
+              old_ivar = "    BOOL _presented;\n    NSMutableArray<MTLDrawablePresentedHandler> *_handlers;\n}"
+              new_ivar = "    BOOL _presented;\n    NSMutableArray<MTLDrawablePresentedHandler> *_handlers;\n    NMV2Lock _lock;\n}"
+              if old_ivar in text:
+                  text = text.replace(old_ivar, new_ivar, 1)
+                  text = text.replace("    @synchronized(self) {", "    NMV2_LOCK(self) {")
+                  mm.write_text(text, encoding="utf-8")
+                  print("Replaced NMV2SyntheticDrawable @synchronized(self) with NMV2_LOCK(self)")
           '
 
       - name: Fetch QcomIris Linux sources

@@ -529,6 +529,7 @@ jobs:
             UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/.cache/mesa-venv
             UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/build/mesa-compiler-host
             UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/build/mesa-tu-macos27
+            UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/build/mesa-tu-macos27.cross
             UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/build/native-metal-v2-work
             UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/build/native-metal-plugin-macos27
             UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/build/native-metal-air-seed-macos27
@@ -538,6 +539,11 @@ jobs:
 
       - name: Build Ath12kWifi kernel objects
         run: |
+          TREE="UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree"
+          if [ -f "$TREE/build/mesa-tu-macos27/build.ninja" ] && [ ! -f "$TREE/build/mesa-tu-macos27.cross" ]; then
+            echo "Cached mesa-tu-macos27 lacks .cross file; removing stale build.ninja so meson reconfigures cleanly"
+            rm -f "$TREE/build/mesa-tu-macos27/build.ninja"
+          fi
           mkdir -p "$HOME/unixnu-out/iceland"
           PYTHONPATH="$PWD/UniXNU/scripts" UNIXNU_XNU_ARCH=arm64e UNIXNU_IOS_VERSION=27.0 \
             python3 UniXNU-sheng/scripts/build-ath12k-wifi.py UniXNU-sheng/drivers/Ath12kWifi \
@@ -561,6 +567,7 @@ jobs:
             UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/.cache/mesa-venv
             UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/build/mesa-compiler-host
             UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/build/mesa-tu-macos27
+            UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/build/mesa-tu-macos27.cross
             UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/build/native-metal-v2-work
             UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/build/native-metal-plugin-macos27
             UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/build/native-metal-air-seed-macos27
@@ -580,6 +587,7 @@ jobs:
             UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/.cache/mesa-venv
             UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/build/mesa-compiler-host
             UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/build/mesa-tu-macos27
+            UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/build/mesa-tu-macos27.cross
             UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/build/native-metal-v2-work
             UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/build/native-metal-plugin-macos27
             UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/build/native-metal-air-seed-macos27

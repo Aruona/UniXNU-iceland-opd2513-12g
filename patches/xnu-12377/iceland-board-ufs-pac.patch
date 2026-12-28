@@ -214,7 +214,7 @@ index fea9411..22ea59c 100644
  	if (c == '\n') {
  		uart_putc('\r');
  	}
-@@ -185,3 +187,1060 @@ serial_getc(void)
+@@ -185,3 +187,1030 @@ serial_getc(void)
  {
  	return uart_getc();
  }
@@ -226,12 +226,11 @@ index fea9411..22ea59c 100644
 + *   - UFSHCI 4.0: 0x01D84000 (size 0x3000), Legacy Doorbell (MCQ=0), SMMU untouched
 + *   - Low-4GiB 32-bit physical DMA scratch window: 0x82900000 (128 KiB, Low_Kernel_RAM)
 + *   - Core-5 PSCI Guardian heartbeat register: 0x82921000 + 0x18
-+ *   - LUN 0 (sda): SAMSUNG / KLUEG4RHKF-F0H1, 61853696 x 4096 B (12GB+256GB unit;
-+ *     the 16GB+512GB baseline used XBSTOR / XBUSC1B2AA9TF3, 124444672 x 4096 B)
++ *   - LUN 0 (sda): XBSTOR / XBUSC1B2AA9TF3, 124444672 x 4096 B
 + *   - Write Zone A (bounded log): GPT[11] "rawdump" first 8 MiB
 + *       LBA 49736 .. 51783 inclusive (2048 sectors x 4096 B)
 + *   - Write Zone B (persistent macOS Data): GPT[16] "unixnu" upper window
-+ *       LBA [opd_unixnu_data_min_lba .. 61853690] strictly above SHNGROOT
++ *       LBA [opd_unixnu_data_min_lba .. 124444415] strictly above SHNGROOT
 + *   - PSCI 1.0 SMC SYSTEM_RESET: 0x84000009
 + * ========================================================================= */
 +#include <string.h>
@@ -1245,33 +1244,4 @@ index fea9411..22ea59c 100644
 +		opd_udelay(500000);
 +		opd_psci_reset();
 +	}
-+}
-+
-+static uint32_t opd_early_panic_cnt = 0;
-+void
-+opd2513_ufs_early_panic(const char *msg, unsigned long caller)
-+{
-+	uint32_t cnt = ++opd_early_panic_cnt;
-+	char line[320];
-+	snprintf(line, sizeof(line), "\n[opd2513] EARLY_PANIC caller=0x%lx: %s\n",
-+	    caller, msg ? msg : "(null)");
-+	opd_log_str(line);
-+	opd_cp_append("stage=EARLY_PANIC\n");
-+	if (opd_vm_ready) {
-+		(void)opd_ufs_flush(4, 1U, "xnu-early-panic", NULL, 0, true);
-+	}
-+	if (cnt >= 2U) {
-+		opd_udelay(200000);
-+		opd_psci_reset();
-+	}
-+}
-+
-+void
-+opd2513_ufs_panic_screen_flush(const char *panic_buf, size_t panic_len)
-+{
-+	if (!opd_vm_ready) {
-+		return;
-+	}
-+	opd_cp_append("stage=PANIC_SCREEN\n");
-+	(void)opd_ufs_flush(4, 1U, "xnu-panic-screen", panic_buf, panic_len, true);
 +}

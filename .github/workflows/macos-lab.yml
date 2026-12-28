@@ -115,6 +115,13 @@ jobs:
           path: UniXNU-sheng
           submodules: recursive
 
+      - name: Check out Adreno740 ABI headers (required by Mesa/NativeMetal meson)
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/Adreno740
+          ref: main
+          path: Adreno740
+
       - name: Check out NativeMetal (Adreno 840 A8XX addon)
         uses: actions/checkout@v4
         with:
@@ -335,6 +342,19 @@ jobs:
           ./unixnu defconfig iceland_macos_defconfig -D ../device --os macos-27
           ./unixnu fetch --os macos-27
           python3 ../device/scripts/prepare-macos-install.py
+
+      - name: Stage Adreno740 headers into assembled tree
+        run: |
+          TREE="UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree"
+          mkdir -p "$TREE/drivers" UniXNU/drivers
+          if [ ! -f "$TREE/drivers/Adreno740/NativeAdrenoABI.h" ]; then
+            cp -r "$GITHUB_WORKSPACE/Adreno740" "$TREE/drivers/Adreno740"
+            echo "staged Adreno740 into $TREE/drivers/Adreno740"
+          fi
+          if [ ! -f "UniXNU/drivers/Adreno740/NativeAdrenoABI.h" ]; then
+            cp -r "$GITHUB_WORKSPACE/Adreno740" "UniXNU/drivers/Adreno740"
+          fi
+          ls -la "$TREE/drivers/Adreno740/NativeAdrenoABI.h" "$TREE/drivers/GopFramebuffer/NativeGOPWire.h"
 
       - name: Build Ath12kWifi kernel objects
         run: |

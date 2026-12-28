@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Late-registered IOBlockStorageDevice subclass serving verified read-only SHNGROOT windows
-// (OS, SystemOS, App) from the dedicated /dev/block/by-name/unixnu partition on OPD2513
-// (84 GiB on the 12GB+256GB plan-B layout; 300 GiB on the 16GB+512GB baseline).
+// (OS, SystemOS, App) from the dedicated 300 GiB /dev/block/by-name/unixnu partition on OPD2513.
 #include <IOKit/IOLib.h>
 #include <IOKit/storage/IOBlockStorageDevice.h>
 #include <IOKit/storage/IOStorageDeviceCharacteristics.h>

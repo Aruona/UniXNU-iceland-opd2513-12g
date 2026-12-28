@@ -5,15 +5,11 @@ name = "iceland"
 soc = "SM8850P"
 soc_source = "sm8850"
 os_profile = "macos-27.3-26C5035r"
-description = "OnePlus Pad 3 Pro (OPD2513 / OP6547L1, SM8850P, 12 GB RAM, 256 GB SAMSUNG UFS, sda21 64.61 GiB, 3392x2400) [12GB+256GB]"
+description = "OnePlus Pad 3 Pro (OPD2513 / OP6547L1, SM8850P, 12 GB RAM, 256 GB UFS sda21 64.61 GiB, 3392x2400)"
 kit = "iceland"
 
 [userdata]
-# 12GB+256GB unit (SAMSUNG KLUEG4RHKF-F0H1, 61,853,696 x 4096 B, lastUsable LBA 61853690):
-# Reuses existing sda21 (currently Ubuntu rootfs, NOT wiped until macOS images are ready):
-# Android userdata (sda15) stays untouched at 4K LBA 4444908..44553210 (153.001 GiB).
-# sda16..sda20 stay untouched until cutover; sda21 = 44916732..61853690 (64.609 GiB).
-# NOTE: rename sda21 GPT PARTNAME to "unixnu" only when ready to deploy macOS.
+# Dedicated non-overlapping 300.000 GiB UniXNU partition (sda20 "unixnu", merged 155 GiB WinData sda21 back into unixnu).
 first_lba = 44916732
 last_lba = 61853690
 lba_bytes = 4096
@@ -61,18 +57,8 @@ extra_args = [
   "--root", "!com.apple.driver.AppleCredentialManager",
 ]
 
-[bootimg]
-# The device tree the payload stage compiles from dts/iceland.dts lands in the work dir
-# (out/<device>/<profile>/<name>/device-tree/hardware.dtb); [bootimg] dtb is resolved against
-# the assembled tree, and the boot image embeds this dtb after the firmware volume.
-dtb = "../device-tree/hardware.dtb"
-
 [bootimg.image]
-# OnePlus ABL replaces the ramdisk field during fastboot boot; embed the UNXNFAT1
-# payload in the kernel field instead (issue #3 workaround: BootShim writes a
-# mailbox at 0x819F0000 that the patched UniXNURamDiskDxe reads).
 embed_ramdisk_in_kernel = true
-# The embedded payload must be the packed UNXNFAT1 form the UEFI driver parses.
 ramdisk_compression = "uefi-chunks"
 
 [device_tree]
@@ -132,12 +118,7 @@ timeout = 1
 loader = "firmware"
 title = "UniXNU macOS (OPD2513)"
 tools = true
-# 12GB unit: the high DRAM window is 0x8c0000000 + 9 GiB (dts memory@8c0000000).
-# The ADT builder verifies this against the DTS.
 dram_size = "0x240000000"
-# Kept off for the 12+256 build with the pinned core: the panic screen code (0xa4f B) did
-# not fit the iceland kernel padding cave (0xa30 B before PANIC_CAVE_END) on the 12+256
-# fork's CI; the entry probe bars stay. Re-enable once the cave sizing is reconciled.
 panic_screen = false
 text_fixups = [
   "dyld_shared_cache_arm64e.03,5de1134,08060037,1f2003d5",
@@ -177,15 +158,12 @@ packed_data_ramdisk = true
 persistent_data = true
 
 [payload.runtime]
-# Full Adreno 840 GPU hardware acceleration ported from the 16+512 baseline:
-# builds standalone arm64e NativeAdrenoMetal.bundle from zhangxucheng018/NativeMetal (iceland/a840-main)
-# via UniXNU main's scripts/build-native-metal-plugin.py (zero Vulkan / zero Turnip / zero LLVM).
-gpu_addon = true
-gpu_backend = "native"
 tool = "scripts/build-boot-runtime.py"
 target = "macos27"
 build = "26C5035r"
 data_seed_tool = "scripts/make-macos-data-seed.py"
+gpu_addon = true
+gpu_backend = "native"
 data_gib = 40
 skip_setup = true
 boot_shims = true

@@ -6,6 +6,32 @@ import shutil
 from pathlib import Path
 
 
+def with_pogo_reports(source, require):
+    """Extend only Iceland's build copy of Sheng's combined HID device."""
+    def replace_once(text, old, new):
+        require(text.count(old) == 1, f'NativeHidInput layout changed near {old!r}')
+        return text.replace(old, new)
+
+    # Keep reports 1 and 3 intact. Use report 2's four padding bits for
+    # mute, play/pause, next and previous. Report 4 is a relative mouse.
+    start = 'static const unsigned char descriptor[]={'
+    require(source.count(start) == 1, 'Expected one Sheng keyboard descriptor')
+    original = source[source.index(start):].split('\n};', 1)[0]
+    expanded = original.replace(' descriptor[]', ' pogoDescriptor[]')
+    expanded = replace_once(expanded, '0x09,0xea,0x15,0x00',
+                            '0x09,0xea,0x09,0xe2,0x09,0xcd,0x09,0xb5,0x09,0xb6,0x15,0x00')
+    expanded = replace_once(expanded, '0x95,0x04,0x81,0x02,\n    0x75,0x04,0x95,0x01,0x81,0x03,0xc0',
+                            '0x95,0x08,0x81,0x02,0xc0,\n#include "PogoMouse.inc"')
+    source = replace_once(source, original + '\n};', original + '\n};\n' + expanded + '\n};')
+    source = replace_once(source, 'combined[sizeof(descriptor)+sizeof(touchDescriptor)]',
+                          'combined[sizeof(pogoDescriptor)+sizeof(touchDescriptor)]')
+    return replace_once(source, 'size=sizeof(descriptor);memcpy(combined,descriptor,size);', """
+            unsigned mode = 0;
+            bool pogo = PE_parse_boot_argn("pogo-kbd", &mode, sizeof(mode)) && (mode == 3 || mode == 4);
+            size = pogo ? sizeof(pogoDescriptor) : sizeof(descriptor);
+            memcpy(combined, pogo ? pogoDescriptor : descriptor, size);""")
+
+
 def build_touch_objects(
     *,
     tree: Path,
@@ -68,7 +94,6 @@ def build_touch_objects(
     compile_c(geni_spi_dir / 'GeniSpi.c', geni_o, inc_flags)
     compile_c(touch_dir / 'IcelandNvtProtocol.c', nvt_o, inc_flags)
     compile_cpp(touch_dir / 'IcelandTouchProbe.cpp', probe_o, inc_flags)
-    compile_cpp(touch_dir / 'IcelandHidProbe.cpp', hid_probe_o, inc_flags)
 
     # 3. Compile NativeHidInput.cpp against pinned IOHIDFamily headers + bind against hid-device-26C5035r.json
     hid_abi_path = pkg / 'hid-device-26C5035r.json'
@@ -90,65 +115,15 @@ def build_touch_objects(
             target_h = dst / h.name
             if not target_h.exists():
                 shutil.copyfile(h, target_h)
-    # SDK-only headers (TargetConditionals.h, Availability*.h, IOGraphicsTypes.h,
-    # HIDDriverKit/DriverKit) are not in the xnu iokit tree or the build fakeroot.
-    # Stage them next to the IOHIDFamily headers from any installed Xcode SDK.
-    import subprocess as _sp
-    _sdk_paths = []
-    for _sdk_name in ('iphoneos', 'macosx'):
-        try:
-            _p = _sp.run(['xcrun', '--sdk', _sdk_name, '--show-sdk-path'],
-                         capture_output=True, text=True, timeout=30).stdout.strip()
-        except Exception:
-            _p = ''
-        if _p:
-            _sdk_paths.append(Path(_p))
-    for _sdk_dir in sorted(Path('/Applications').glob(
-            'Xcode*.app/Contents/Developer/Platforms/*.platform/Developer/SDKs/*.sdk')):
-        _sdk_paths.append(_sdk_dir)
-    _env_sdk = os.environ.get('ICELAND_MACOS_SDK')
-    if _env_sdk:
-        _sdk_paths.append(Path(_env_sdk))
-    for _sdk in _sdk_paths:
-        _sdk_usr = _sdk / 'usr/include'
-        for _hdr in ('TargetConditionals.h', 'Availability.h', 'AvailabilityInternal.h',
-                     'AvailabilityVersions.h'):
-            _src = _sdk_usr / _hdr
-            if _src.is_file() and not (hid_inc / _hdr).exists():
-                shutil.copyfile(_src, hid_inc / _hdr)
-        _gfx = (_sdk / 'System/Library/Frameworks/Kernel.framework/Versions/A/Headers'
-                / 'IOKit/graphics/IOGraphicsTypes.h')
-        if _gfx.is_file():
-            _gfx_dst = hid_inc / 'IOKit/graphics'
-            _gfx_dst.mkdir(parents=True, exist_ok=True)
-            if not (_gfx_dst / 'IOGraphicsTypes.h').exists():
-                shutil.copyfile(_gfx, _gfx_dst / 'IOGraphicsTypes.h')
-        for _family, _candidates in (
-            ('HIDDriverKit', (_sdk_usr / 'HIDDriverKit',
-                              _sdk / 'System/Library/Frameworks/HIDDriverKit.framework/Headers',
-                              _sdk / 'System/Library/Frameworks/HIDDriverKit.framework/Versions/A/Headers',
-                              _sdk / 'System/DriverKit/System/Library/Frameworks/HIDDriverKit.framework/Headers')),
-            ('DriverKit', (_sdk_usr / 'DriverKit',
-                           _sdk / 'System/Library/Frameworks/DriverKit.framework/Headers',
-                           _sdk / 'System/Library/Frameworks/DriverKit.framework/Versions/A/Headers',
-                           _sdk / 'System/DriverKit/System/Library/Frameworks/DriverKit.framework/Headers')),
-        ):
-            if (hid_inc / _family).is_dir():
-                continue
-            for _src_dir in _candidates:
-                if _src_dir.is_dir():
-                    _dst = hid_inc / _family
-                    _dst.mkdir(parents=True, exist_ok=True)
-                    for _h in _src_dir.glob('*.h'):
-                        shutil.copyfile(_h, _dst / _h.name)
-                    break
-    print(f'touch: staged sdk headers: TargetConditionals={(hid_inc / "TargetConditionals.h").is_file()} '
-          f'IOGraphicsTypes={(hid_inc / "IOKit/graphics/IOGraphicsTypes.h").is_file()} '
-          f'HIDDriverKit={(hid_inc / "HIDDriverKit").is_dir()} DriverKit={(hid_inc / "DriverKit").is_dir()}')
-
     macos_sdk_env = os.environ.get('ICELAND_MACOS_SDK')
     macos_sdk = Path(macos_sdk_env) if macos_sdk_env else (Path.home() / 'droidvm-build/macos/toolchains/sdks/MacOSX26.1.sdk')
     macos_sdk_kernel_hdr = macos_sdk / 'System/Library/Frameworks/Kernel.framework/Versions/A/Headers'
+    gfx_hdr = macos_sdk_kernel_hdr / 'IOKit/graphics/IOGraphicsTypes.h'
+    if gfx_hdr.is_file():
+        gfx_dst = hid_inc / 'IOKit/graphics'
+        gfx_dst.mkdir(parents=True, exist_ok=True)
+        if not (gfx_dst / 'IOGraphicsTypes.h').exists():
+            shutil.copyfile(gfx_hdr, gfx_dst / 'IOGraphicsTypes.h')
 
     sdk_kernel_hdr = macos_sdk_kernel_hdr if macos_sdk_kernel_hdr.is_dir() else (tree / '.cache/fakeroot/System/Library/Frameworks/Kernel.framework/Versions/A/Headers')
     sdk_usr_hdr = tree / '.cache/fakeroot/usr/include'
@@ -161,7 +136,13 @@ def build_touch_objects(
         '-Wno-deprecated-enum-enum-conversion',
     )
     hid_obj = touch_out / 'NativeHidInput.o'
-    compile_cpp(sheng_hid, hid_obj, hid_cflags)
+    # Preserve the filename for __GLOBAL__sub_I_NativeHidInput.cpp.
+    generated = touch_out / sheng_hid.name
+    generated.write_text(with_pogo_reports(sheng_hid.read_text(), require))
+    compile_cpp(generated, hid_obj, hid_cflags + ('-I', str(sheng_hid.parent)))
+    mtp_obj = touch_out / 'IcelandMtpDevice.o'
+    compile_cpp(touch_dir / 'IcelandMtpDevice.cpp', mtp_obj, hid_cflags)
+    compile_cpp(touch_dir / 'IcelandHidProbe.cpp', hid_probe_o, inc_flags + hid_cflags)
 
     hid_bindings = {n: int(v, 16) + slide for n, v in hid_abi['bindings'].items()}
     by_div = {}
@@ -170,7 +151,7 @@ def build_touch_objects(
     slot_of = {}
     all_vtables = []
     all_undef = set()
-    for obj_p in (hid_obj,):
+    for obj_p in (hid_obj, mtp_obj):
         raw = obj_p.read_bytes()
         found = object_symbols(raw)
         vtables = [n for n, _, k in found if n.startswith('__ZTV') and k != 1 and '9MetaClassE' not in n]
@@ -212,9 +193,11 @@ def build_touch_objects(
     assemble(touch_out / 'hid-addresses.S', touch_out / 'hid-addresses.o')
     hid_late = touch_out / 'NativeHidInput.late.o'
     make_late(objcopy, hid_obj, hid_late, 'NativeHidInput.cpp')
+    mtp_late = touch_out / 'IcelandMtpDevice.late.o'
+    make_late(objcopy, mtp_obj, mtp_late, 'IcelandMtpDevice.cpp')
 
     print(f'SUCCESS IcelandTouch+IOHIDDevice (26C5035r): {len(all_vtables)} HID vtables, {len(hid_bindings)} IOHIDDevice bindings, NT36536 FW {len(fw_data)} B')
     return [
         fw_o, geni_o, nvt_o, probe_o,
-        hid_late, touch_out / 'hid-bindings.o', touch_out / 'hid-addresses.o', hid_probe_o,
+        hid_late, mtp_late, touch_out / 'hid-bindings.o', touch_out / 'hid-addresses.o', hid_probe_o,
     ]

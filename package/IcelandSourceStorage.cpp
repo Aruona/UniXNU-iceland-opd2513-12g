@@ -209,13 +209,6 @@ const OSMetaClass *native_source_storage_parent(void)
     return g_storage_parent;
 }
 
-/* The UniXNU Adreno740 kit (NativeAdrenoPublish runCore) calls the sheng AMP scheduler's
- * GPU-client note hook. iceland has no AMP scheduler patch, so provide the no-op it links
- * against (a scheduling hint only; the thread keeps its normal priority). */
-void sheng_sched_note_gpu_client_thread(void)
-{
-}
-
 /* --- Verified Root / SystemOS / App authorization hooks expected by XNU patches --- */
 int native_verified_block_root_authorized(dev_t device)
 {
@@ -595,10 +588,8 @@ bool NativeUfs::start(IOService *provider)
     IOService *ram = iceland_create_ram_block(this);
     IOLog("IcelandUfs: published NativeRamBlock -> %p\n", ram);
 
-    /* Expose the remaining unused unixnu tail above the Data overlay + guard as a native 4K
-     * read-write persistent UFS disk ("Extra") without touching existing Data.
-     * 12GB+256GB plan B: 64 GiB Data + 64 MiB guard (16GB+512GB baseline: 128 GiB + 64 MiB,
-     * "Extra" ~155.6 GiB; plan B leaves ~3.7 GiB for "Extra"). */
+    /* Plan A: Expose remaining unused unixnu tail (> 128 GiB PersistOverlay + 64 MiB guard) as a
+     * native 4K read-write persistent UFS disk ("Extra", ~155.6 GiB) without touching existing Data. */
     constexpr uint64_t kDataOverlayReserve = 10485760ULL + 16384ULL; // 40 GiB PersistOverlay + 64 MiB guard
     const uint64_t extra_rel_lba = (g_data_store_rel_lba + kDataOverlayReserve + 255ULL) & ~255ULL;
     if (g_unixnu_total_sectors > extra_rel_lba + 262144ULL) {

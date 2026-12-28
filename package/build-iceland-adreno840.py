@@ -17,11 +17,6 @@ from pathlib import Path
 
 DEVICE_DEFAULT = Path(__file__).resolve().parents[1]
 
-# 12GB+256GB unit (SAMSUNG KLUEG4RHKF-F0H1): pins below are the live OPD2513 firmware
-# captured on the 12GB+256GB unit. The 16GB+512GB baseline pins (gmu 7e2f9381...,
-# sqe 1f1c7bae..., zap 36ed0f27...) belonged to the 16GB unit; aqe is identical across both.
-# If your unit's blobs differ, set ICELAND_ALLOW_FW_MISMATCH=1 (the build logs the actual
-# SHA-256 so it can be pinned here later).
 EXPECTED_FIRMWARE = {
     'iceland_gmu_firmware': ('gen80200_gmu.bin', '259c6a9f3b59333da4d99a966dc313853b571989b35022464ceb38e9aaef4e8c'),
     'iceland_sqe_firmware': ('gen80200_sqe.fw', '1f1c7bae8050a9910902ec42b3d741ff3a68bc21114dea966a502ade2a9b606d'),
@@ -206,9 +201,9 @@ def main():
             elif not val.startswith('-W'):
                 cmd.append(val)
             i += 1
-        cmd += ['-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
+        cmd += ['-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-Wno-unnecessary-virtual-specifier',
                 '-Wno-c99-designator', '-Wno-reorder-init-list', '-Wno-deprecated-enum-enum-conversion',
-                '-Wno-missing-designated-field-initializers', '-Wno-overloaded-virtual',
+                '-Wno-missing-designated-field-initializers', '-Wno-unused-but-set-global', '-Wno-overloaded-virtual',
                 *common_includes, *extra]
         run(cmd, cwd=rec['directory'])
 
@@ -251,11 +246,9 @@ def main():
         actual = sha(fpath)
         if actual != expected_sha:
             if os.environ.get('ICELAND_ALLOW_FW_MISMATCH') == '1':
-                print(f'WARNING: SHA-256 mismatch for {fname}: got {actual}, expected {expected_sha} '
-                      f'(accepted because ICELAND_ALLOW_FW_MISMATCH=1)')
+                print(f'WARNING: SHA-256 mismatch for {fname}: got {actual}, want {expected_sha} (allowed)')
             else:
-                require(False, f'SHA-256 mismatch for {fname}: got {actual}, want {expected_sha} '
-                               f'(set ICELAND_ALLOW_FW_MISMATCH=1 to accept this unit\'s firmware)')
+                require(False, f'SHA-256 mismatch for {fname}: got {actual}, want {expected_sha}')
         size = fpath.stat().st_size
         fw_asm.append(
             f'\t.p2align 4\n'

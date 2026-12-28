@@ -18,7 +18,7 @@
 # vendor/firmware/gen80900_zap.mbn
 
 # Touch controller (Novatek NT36536 cascade SPI):
-# odm/firmware/tp/25926/FW_NT36536_HUAXING.img  (keep original 0x50-byte header; stage into inputs/touch-fw/FW_NT36536_HUAXING.img)
+# odm/firmware/tp/25926/FW_NT36536_HUAXING.img  (keep original 0x50-byte header)
 
 # Wi-Fi (Qualcomm WCN7860 / Peach PCIe0, 17cb:110e):
 # vendor/firmware_mnt/image/peach/amss20.bin

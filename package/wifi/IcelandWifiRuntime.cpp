@@ -265,7 +265,7 @@ int pFwGet(const char *path, const uint8_t **data, size_t *size) {
 }
 
 volatile uint32_t gScanDoneEvents = 0u;
-void onScanDone() {
+void onScanDone(int) {
     __atomic_fetch_add(&gScanDoneEvents, 1u, __ATOMIC_RELEASE);
 }
 

@@ -107,6 +107,20 @@ jobs:
           path: UniXNU
           submodules: recursive
 
+      - name: Apply iceland-compatible ArmCpu (PR 17) and GopFramebuffer (94af4914) overlays
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 5 "https://github.com/UniXNU/ArmCpu/commit/83101b095b30e1cf74ca9dc385a6a0189239c94b.patch" -o /tmp/armcpu17.patch
+          git -C UniXNU/drivers/ArmCpu apply /tmp/armcpu17.patch
+          grep -q "armcpu_psci_idle_entries" UniXNU/drivers/ArmCpu/ArmCpu.cpp
+          curl -fsSL --retry 5 "https://raw.githubusercontent.com/UniXNU/GopFramebuffer/94af4914/NativeGOPPresenter.cpp" -o UniXNU/drivers/GopFramebuffer/NativeGOPPresenter.cpp
+          curl -fsSL --retry 5 "https://raw.githubusercontent.com/UniXNU/GopFramebuffer/94af4914/NativeScanReturn.h" -o UniXNU/drivers/GopFramebuffer/NativeScanReturn.h
+          if grep -q "native_legacy_gpu_bind" UniXNU/drivers/GopFramebuffer/NativeGOPPresenter.cpp; then
+            echo "ERROR: GopFramebuffer still references native_legacy_gpu_bind" >&2
+            exit 1
+          fi
+          echo "Verified ArmCpu PR 17 and GopFramebuffer 94af4914 working-tree overlays"
+
       - name: Check out shared Qualcomm sources (UniXNU-sheng)
         uses: actions/checkout@v4
         with:

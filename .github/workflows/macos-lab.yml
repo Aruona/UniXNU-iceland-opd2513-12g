@@ -199,7 +199,7 @@ jobs:
           print('clang flag strip done')
           PY
 
-      - name: Guard NativeMetal emitter.cpp try/catch for -fno-exceptions
+      - name: Patch NativeMetal out-of-tree compatibility (emitter.cpp / ir3_pipeline.cpp)
         run: |
           python3 -c '
           from pathlib import Path
@@ -231,6 +231,14 @@ jobs:
                       i += 1
               p.write_text("".join(out), encoding="utf-8")
               print(f"Guarded {guarded} try blocks in emitter.cpp")
+          ir3 = Path("NativeMetal/cpp/air-to-nir/src/ir3_pipeline.cpp")
+          if ir3.is_file():
+              text = ir3.read_text(encoding="utf-8")
+              target = "    nir_lower_small_const_arrays(nir, 16);\n"
+              if target in text:
+                  text = text.replace(target, "    // nir_lower_small_const_arrays is absent in upstream Mesa 85fda3b3; local arrays are lowered below.\n", 1)
+                  ir3.write_text(text, encoding="utf-8")
+                  print("Disabled unavailable nir_lower_small_const_arrays call in ir3_pipeline.cpp")
           '
 
       - name: Fetch QcomIris Linux sources

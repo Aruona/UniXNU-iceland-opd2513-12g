@@ -18,7 +18,7 @@
    mov   x4, x1
    ldr   x5, =FD_BASE
    cmp   x4, x5
-@@ -42,6 +31,24 @@
+@@ -42,6 +31,25 @@
    ldr   x5, =FD_BASE
  
  _Entry:

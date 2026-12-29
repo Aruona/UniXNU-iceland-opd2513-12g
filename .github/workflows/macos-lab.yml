@@ -514,6 +514,18 @@ jobs:
               echo "OPENSSL_ROOT_DIR=$CONDA_ENV"
             } >> "$GITHUB_ENV"
             rm -rf "$TOOLS_ROOT/tmp"
+            # Populate standard /usr/local/opt/* paths queried by UniXNU and UniXNU-sheng (e.g. brew --prefix llvm)
+            sudo mkdir -p /usr/local/opt/llvm/bin /usr/local/opt/lld/bin /usr/local/opt/bison/bin
+            for f in "$CONDA_ENV/bin/llvm-"*; do
+              [ -x "$f" ] && sudo ln -sf "$f" "/usr/local/opt/llvm/bin/$(basename "$f")"
+            done
+            for t in lld lld-link ld.lld wasm-ld; do
+              [ -x "$CONDA_ENV/bin/$t" ] && sudo ln -sf "$CONDA_ENV/bin/$t" "/usr/local/opt/lld/bin/$t"
+            done
+            sudo ln -sf "$CONDA_ENV/bin/bison" /usr/local/opt/bison/bin/bison
+            if [ ! -e /usr/local/opt/openssl@3 ]; then
+              sudo ln -sfn "$CONDA_ENV" /usr/local/opt/openssl@3
+            fi
             toolchain="$(pwd)/uefi-toolchain"
             mkdir -p "$toolchain"
             for name in clang llvm-lib llvm-rc lld-link; do

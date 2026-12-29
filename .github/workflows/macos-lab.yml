@@ -693,20 +693,17 @@ jobs:
         run: |
           df -h /
           set +e
-          sudo rm -rf /Library/Developer/CoreSimulator
-          echo "rm CoreSimulator rc=$?"
-          sudo rm -rf /Library/Developer/Xcode/DerivedData
-          echo "rm DerivedData rc=$?"
-          sudo rm -rf /Applications/Xcode*.app
-          echo "rm Xcode rc=$?"
           rm -rf UniXNU/out/iceland/*/*/tree/build/xnu
-          echo "rm xnu build rc=$?"
           rm -rf UniXNU/out/iceland/*/*/tree/build/native-metal-plugin-*
           rm -rf UniXNU/out/iceland/*/*/tree/build/native-legacy-display
-          rm -rf uefi-iceland/Build
           rm -rf ~/Library/Caches/Homebrew ~/Library/Caches/pip
+          FREE_KB=$(df -Pk / | awk 'NR==2 {print $4}')
+          if [ "${FREE_KB:-0}" -lt 83886080 ]; then
+            sudo rm -rf /Library/Developer/CoreSimulator /Library/Developer/Xcode/DerivedData
+            sudo rm -rf /Applications/Xcode*.app
+          fi
           df -h /
-          echo "disk free done"
+          echo "disk free done (uefi-iceland/Build preserved for SILICIUM_UEFI.fd)"
 
       - name: Build root storage
         if: inputs.root_storage
@@ -717,6 +714,7 @@ jobs:
           ./unixnu build userdata --os macos-27
 
       - name: Stage small debug artifacts (UEFI FD + boot.json + as-built includes)
+        if: success() || failure()
         run: |
           mkdir -p artifacts-small
           FD=$(find uefi-iceland/Build -name 'SILICIUM_UEFI.fd' 2>/dev/null | head -1)
@@ -727,28 +725,35 @@ jobs:
           cp UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/boot/boot.json artifacts-small/ 2>/dev/null || true
           ls -la artifacts-small
       - uses: actions/upload-artifact@v4
+        if: success() || failure()
         with:
           name: iceland-uefi-fd
           path: artifacts-small/
+          if-no-files-found: warn
           retention-days: 3
 
       - name: Stage device artifacts
+        if: success() || failure()
         env:
           BUILD_ROOT_STORAGE: ${{ inputs.root_storage }}
         run: |
-          mkdir artifacts
+          mkdir -p artifacts
           target=UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos
-          cp "$target/boot/boot.img" "$target/payload/payload.img" "$target/kernel/kernel.macho" "$target/package.manifest.json" artifacts/
-          cp "$target/runtime/data.dbr" artifacts/
-          if [ "$BUILD_ROOT_STORAGE" = true ]; then
-            cp "$target/userdata/userdata-root.json" artifacts/
+          for f in "$target/boot/boot.img" "$target/payload/payload.img" "$target/kernel/kernel.macho" "$target/package.manifest.json" "$target/runtime/data.dbr"; do
+            [ -f "$f" ] && cp "$f" artifacts/ || echo "NOTE: missing $f"
+          done
+          if [ "$BUILD_ROOT_STORAGE" = true ] && [ -f "$target/userdata/userdata-root.img" ]; then
+            [ -f "$target/userdata/userdata-root.json" ] && cp "$target/userdata/userdata-root.json" artifacts/ || true
             zstd -T0 -3 --sparse "$target/userdata/userdata-root.img" -o artifacts/userdata-root.img.zst
           fi
+          ls -lh artifacts/
       - uses: actions/upload-artifact@v4
+        if: success() || failure()
         with:
           name: iceland-12g-macos-27
           path: artifacts/
           compression-level: 0
+          if-no-files-found: warn
           retention-days: 1
       - uses: actions/upload-artifact@v4
         if: failure()

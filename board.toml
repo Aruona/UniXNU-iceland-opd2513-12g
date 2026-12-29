@@ -58,6 +58,8 @@ extra_args = [
 ]
 
 [bootimg.image]
+# OPD2513 chainloads SILICIUM_UEFI.fd + payload.img via IcelandChainloader.efi (gbl_root_canoe); no appended DTB needed.
+append_dtb = false
 embed_ramdisk_in_kernel = true
 ramdisk_compression = "uefi-chunks"
 

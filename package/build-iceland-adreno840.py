@@ -163,7 +163,9 @@ def main():
 
     objcopy = shutil.which('llvm-objcopy') or '/opt/unixnu-linux/llvm/bin/llvm-objcopy'
     recipe_path = tree / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json'
+    c_recipe_path = tree / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/startup.o.json'
     rec = json.loads(recipe_path.read_text().strip().rstrip(','))
+    c_rec = json.loads(c_recipe_path.read_text().strip().rstrip(','))
 
     clang_bin = rec['arguments'][0]
     asm_base = [clang_bin]
@@ -208,30 +210,27 @@ def main():
         run(cmd, cwd=rec['directory'])
 
     def compile_c(src: Path, dst: Path, extra=()):
-        cmd, argv, i = [], rec['arguments'], 0
+        cmd, argv, i = [], c_rec['arguments'], 0
         while i < len(argv):
             val = argv[i]
-            if val == rec['file']:
-                cmd += ['-x', 'c', str(src)]
+            if val == c_rec['file']:
+                cmd.append(str(src))
             elif val == '-o':
                 cmd += ['-o', str(dst)]
                 i += 1
-            elif val in ('-MF', '-MT', '-MQ', '-MJ', '-x'):
+            elif val in ('-MF', '-MT', '-MQ', '-MJ'):
                 i += 1
-            elif val == '-mllvm' and i + 1 < len(argv) and 'global-dtor' in argv[i + 1]:
-                i += 1
-            elif val in ('-xc++', '--driver-mode=g++', '-MD', '-MMD', '-MP', '-fno-rtti', '-fno-exceptions',
-                         '-fapple-kext', '-fno-use-cxa-atexit', '-mkernel', '-fsized-deallocation',
-                         '-fc++-static-destructors=none') or val.startswith('-std=') or val.startswith('-stdlib='):
+            elif val in ('-MD', '-MMD', '-MP'):
                 pass
-            elif val == '-Xclang' and (argv[i + 1].startswith('-W') or 'c++' in argv[i + 1]):
+            elif val == '-Xclang' and argv[i + 1].startswith('-W'):
                 i += 1
             elif not val.startswith('-W'):
                 cmd.append(val)
             i += 1
         cmd += ['-std=gnu11', '-ffreestanding', '-fno-builtin', '-Wall', '-Wextra', '-Werror',
-                '-Wno-unused-parameter', '-Wno-unused-command-line-argument', *common_includes, *extra]
-        run(cmd, cwd=rec['directory'])
+                '-Wno-unused-parameter', '-Wno-unused-command-line-argument',
+                '-Wno-missing-designated-field-initializers', *common_includes, *extra]
+        run(cmd, cwd=c_rec['directory'])
 
     def assemble(src_s: Path, dst_o: Path):
         run([*asm_base, '-c', str(src_s), '-o', str(dst_o)])
@@ -287,6 +286,23 @@ def main():
         dst = objs_dir / (src.stem + '.o')
         compile_c(src, dst)
         objects.append(dst)
+
+    # Verify kernel arm64e PAC ABI on ArmSmmu4KLive.o (must NOT emit userspace blraaz)
+    smmu_live_o = objs_dir / 'ArmSmmu4KLive.o'
+    smmu_live_bytes = smmu_live_o.read_bytes()
+    blraaz_cnt = blraa_cnt = 0
+    for seg in macho(smmu_live_bytes)['segments']:
+        for sec in seg['sections']:
+            if sec['name'] == '__text':
+                fo, sz = sec['fileoff'], sec['size']
+                for off in range(fo, fo + sz, 4):
+                    w = struct.unpack_from('<I', smmu_live_bytes, off)[0]
+                    if (w & 0xfffffc1f) == 0xd63f081f:
+                        blraaz_cnt += 1
+                    elif (w & 0xfffffc00) == 0xd73f0800:
+                        blraa_cnt += 1
+    print(f'PAC audit ArmSmmu4KLive.o: blraa={blraa_cnt}, blraaz={blraaz_cnt}')
+    require(blraaz_cnt == 0, f'ArmSmmu4KLive.o emitted {blraaz_cnt} userspace blraaz instructions (expected kernel blraa)!')
 
     # 3. Compile upstream UniXNU Adreno740 runtime + A8XX overrides + IcelandGpuPower
     cpp_sources = [

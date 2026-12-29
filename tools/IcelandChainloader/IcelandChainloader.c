@@ -43,20 +43,45 @@ static EFI_GUID gFileInfoGuid = {
     0x09576e92, 0x6d3f, 0x11d2, { 0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b }
 };
 
+/* Minimal valid Flattened Device Tree (FDT v17, 72 B) passed in x0 so UniXNURamDiskDxe
+ * passes fdt_check_header(x0) before reading the UNXNRDK1 mailbox at 0xA70FF000. */
+static const UINT8 gMinimalFdt[72] __attribute__((aligned(8))) = {
+    /* +0x00 magic = 0xD00DFEED */            0xD0, 0x0D, 0xFE, 0xED,
+    /* +0x04 totalsize = 72 (0x48) */         0x00, 0x00, 0x00, 0x48,
+    /* +0x08 off_dt_struct = 56 (0x38) */     0x00, 0x00, 0x00, 0x38,
+    /* +0x0C off_dt_strings = 72 (0x48) */    0x00, 0x00, 0x00, 0x48,
+    /* +0x10 off_mem_rsvmap = 40 (0x28) */    0x00, 0x00, 0x00, 0x28,
+    /* +0x14 version = 17 (0x11) */           0x00, 0x00, 0x00, 0x11,
+    /* +0x18 last_comp_version = 16 (0x10) */ 0x00, 0x00, 0x00, 0x10,
+    /* +0x1C boot_cpuid_phys = 0 */           0x00, 0x00, 0x00, 0x00,
+    /* +0x20 size_dt_strings = 0 */           0x00, 0x00, 0x00, 0x00,
+    /* +0x24 size_dt_struct = 16 (0x10) */    0x00, 0x00, 0x00, 0x10,
+    /* +0x28 mem_rsvmap terminator (16 B) */  0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0,
+    /* +0x38 FDT_BEGIN_NODE (1) */            0x00, 0x00, 0x00, 0x01,
+    /* +0x3C root name "" (4 B) */            0x00, 0x00, 0x00, 0x00,
+    /* +0x40 FDT_END_NODE (2) */              0x00, 0x00, 0x00, 0x02,
+    /* +0x44 FDT_END (9) */                   0x00, 0x00, 0x00, 0x09,
+};
+
 static EFI_SYSTEM_TABLE *gST = NULL;
 static EFI_BOOT_SERVICES *gBS = NULL;
+static HANDOFF_ARGS gHandoffArgs __attribute__((aligned(64)));
 
 /* ---------- Minimal freestanding helpers (no libc / no SIMD) ---------- */
-
-static void mem_copy(void *dst, const void *src, UINTN n) {
-    UINT8 *d = (UINT8 *)dst;
-    const UINT8 *s = (const UINT8 *)src;
-    for (UINTN i = 0; i < n; i++) d[i] = s[i];
-}
 
 static void mem_zero(void *dst, UINTN n) {
     UINT8 *d = (UINT8 *)dst;
     for (UINTN i = 0; i < n; i++) d[i] = 0;
+}
+
+static void dcache_clean_range(UINT64 start, UINT64 size, UINT64 dline) {
+    if (size == 0) return;
+    UINT64 a = start & ~(dline - 1ULL);
+    UINT64 end = start + size;
+    while (a < end) {
+        __asm__ volatile("dc cvac, %0" :: "r"(a) : "memory");
+        a += dline;
+    }
 }
 
 static int mem_eq(const void *a, const void *b, UINTN n) {
@@ -411,7 +436,7 @@ EFI_STATUS EFIAPI efi_main(IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *Syste
 
     print_nl();
     print_s(u"============================================================\r\n");
-    print_s(u" IcelandChainloader v1.0 (OPD2513 12GB / gbl_root_canoe)\r\n");
+    print_s(u" IcelandChainloader v1.3 (OPD2513 12GB / gbl_root_canoe)\r\n");
     print_s(u" Chainload: ABL/GuiMenu -> SILICIUM_UEFI.fd -> UniXNU macOS\r\n");
     print_s(u" Hold [VolDown / Esc / B] within 1.5s to return to menu.\r\n");
     print_s(u"============================================================\r\n");
@@ -502,7 +527,7 @@ EFI_STATUS EFIAPI efi_main(IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *Syste
     print_kv_hex(u"[CHAIN] Mailbox 2   : ", ls.mailbox_addr2);
     print_kv_hex(u"[CHAIN] Cookie      : ", cookie_addr);
 
-    /* Allocate a dedicated EfiLoaderCode page for the trampoline outside all target ranges */
+    /* Execute the trampoline directly in place from this PE image's .text section (PXN=0) */
     UINTN tramp_len = (UINTN)(iceland_trampoline_end - iceland_trampoline_start);
     if (tramp_len == 0 || tramp_len > 3072) {
         print_s(u"[CHAIN] FATAL: unexpected trampoline size.\r\n");
@@ -510,28 +535,34 @@ EFI_STATUS EFIAPI efi_main(IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *Syste
         return EFI_LOAD_ERROR;
     }
 
-    EFI_PHYSICAL_ADDRESS tramp_pa = 0;
-    EFI_STATUS st = gBS->AllocatePages(AllocateAnyPages, EfiLoaderCode, 1, &tramp_pa);
-    if (EFI_ERROR(st) || tramp_pa == 0) {
-        print_s(u"[CHAIN] FATAL: AllocatePages(trampoline) failed.\r\n");
+    UINT64 tramp_addr = (UINT64)(UINTN)iceland_trampoline_start;
+    UINT64 args_addr = (UINT64)(UINTN)&gHandoffArgs;
+    UINT64 fdt_src_addr = (UINT64)(UINTN)gMinimalFdt;
+    UINT64 fdt_dst = (ls.mailbox_addr != 0) ? (ls.mailbox_addr + 0x100ULL)
+                   : (ls.mailbox_addr2 != 0 ? (ls.mailbox_addr2 + 0x100ULL) : 0ULL);
+
+    if (ranges_overlap(tramp_addr, tramp_len, ls.fd_base, ls.fd_size + 8ULL) ||
+        ranges_overlap(tramp_addr, tramp_len, ls.mailbox_addr, 32ULL) ||
+        ranges_overlap(tramp_addr, tramp_len, ls.mailbox_addr2, 32ULL) ||
+        ranges_overlap(tramp_addr, tramp_len, ls.pay_addr, ls.pay_size) ||
+        ranges_overlap(tramp_addr, tramp_len, fdt_dst, sizeof(gMinimalFdt)) ||
+        ranges_overlap(args_addr, sizeof(HANDOFF_ARGS), ls.fd_base, ls.fd_size + 8ULL) ||
+        ranges_overlap(args_addr, sizeof(HANDOFF_ARGS), ls.mailbox_addr, 32ULL) ||
+        ranges_overlap(args_addr, sizeof(HANDOFF_ARGS), ls.mailbox_addr2, 32ULL) ||
+        ranges_overlap(args_addr, sizeof(HANDOFF_ARGS), ls.pay_addr, ls.pay_size) ||
+        ranges_overlap(args_addr, sizeof(HANDOFF_ARGS), fdt_dst, sizeof(gMinimalFdt)) ||
+        ranges_overlap(fdt_src_addr, sizeof(gMinimalFdt), ls.fd_base, ls.fd_size + 8ULL) ||
+        ranges_overlap(fdt_src_addr, sizeof(gMinimalFdt), ls.mailbox_addr, 32ULL) ||
+        ranges_overlap(fdt_src_addr, sizeof(gMinimalFdt), ls.mailbox_addr2, 32ULL) ||
+        ranges_overlap(fdt_src_addr, sizeof(gMinimalFdt), ls.pay_addr, ls.pay_size) ||
+        ranges_overlap(fdt_src_addr, sizeof(gMinimalFdt), fdt_dst, sizeof(gMinimalFdt))) {
+        print_s(u"[CHAIN] FATAL: trampoline, args, or FDT overlaps a target window.\r\n");
         wait_key_or_delay(4);
         return EFI_LOAD_ERROR;
     }
 
-    if (ranges_overlap(tramp_pa, 4096ULL, ls.fd_base, ls.fd_size + 8ULL) ||
-        ranges_overlap(tramp_pa, 4096ULL, ls.mailbox_addr, 32ULL) ||
-        ranges_overlap(tramp_pa, 4096ULL, ls.mailbox_addr2, 32ULL) ||
-        ranges_overlap(tramp_pa, 4096ULL, ls.pay_addr, ls.pay_size)) {
-        print_s(u"[CHAIN] FATAL: trampoline page overlaps a target window.\r\n");
-        gBS->FreePages(tramp_pa, 1);
-        wait_key_or_delay(4);
-        return EFI_LOAD_ERROR;
-    }
-
-    /* Place trampoline code at +0, HANDOFF_ARGS at +0xE00 inside the same 4 KiB page */
-    mem_zero((void *)(UINTN)tramp_pa, 4096);
-    mem_copy((void *)(UINTN)tramp_pa, iceland_trampoline_start, tramp_len);
-    HANDOFF_ARGS *args = (HANDOFF_ARGS *)(UINTN)(tramp_pa + 0xE00ULL);
+    HANDOFF_ARGS *args = &gHandoffArgs;
+    mem_zero(args, sizeof(*args));
     args->FdSrc        = (UINT64)(UINTN)ls.fd_buf;
     args->FdDst        = ls.fd_base;
     args->FdSize       = ls.fd_size;
@@ -542,20 +573,18 @@ EFI_STATUS EFIAPI efi_main(IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *Syste
     args->MailboxAddr2 = ls.mailbox_addr2;
     args->MailboxMagic = (ls.pay_size > 0) ? MAILBOX_MAGIC : 0ULL;
     args->CookieAddr   = cookie_addr;
+    args->FdtSrc       = fdt_src_addr;
+    args->FdtDst       = fdt_dst;
+    args->FdtSize      = sizeof(gMinimalFdt);
 
-    /* Flush trampoline + args to memory / invalidate I-cache before ExitBootServices */
     UINT64 ctr = 0;
     __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
     UINT64 dline = 4ULL << ((ctr >> 16) & 0xFULL);
-    for (UINT64 a = tramp_pa; a < tramp_pa + 4096ULL; a += dline) {
-        __asm__ volatile("dc cvac, %0" :: "r"(a) : "memory");
-    }
-    __asm__ volatile("dsb sy\n\tic iallu\n\tdsb sy\n\tisb" ::: "memory");
 
     /* Acquire memory map and validate target physical addresses before leaving UEFI */
     UINTN mmap_cap = 64U * 1024U;
     UINT8 *mmap_buf = NULL;
-    st = gBS->AllocatePool(EfiLoaderData, mmap_cap, (VOID **)&mmap_buf);
+    EFI_STATUS st = gBS->AllocatePool(EfiLoaderData, mmap_cap, (VOID **)&mmap_buf);
     if (EFI_ERROR(st) || !mmap_buf) {
         print_s(u"[CHAIN] FATAL: AllocatePool(mmap) failed.\r\n");
         wait_key_or_delay(4);
@@ -583,26 +612,37 @@ EFI_STATUS EFIAPI efi_main(IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *Syste
         print_s(u"[CHAIN] INFO: compat mailbox 0x819F0000 not in ABL map, skipping.\r\n");
         ls.mailbox_addr2 = 0;
     }
-    if (!ok_fd || (!ok_mb && !ok_mb2) || !ok_py) {
-        print_s(u"[CHAIN] WARNING: target outside ABL UEFI memory map (fd/mb1/mb2/pay): ");
+    fdt_dst = (ls.mailbox_addr != 0) ? (ls.mailbox_addr + 0x100ULL)
+            : (ls.mailbox_addr2 != 0 ? (ls.mailbox_addr2 + 0x100ULL) : 0ULL);
+    int ok_fdt = (fdt_dst != 0) && addr_in_memory_map(mmap_buf, mmap_sz, desc_sz, fdt_dst, sizeof(gMinimalFdt));
+    if (!ok_fd || (!ok_mb && !ok_mb2) || !ok_py || !ok_fdt) {
+        print_s(u"[CHAIN] WARNING: target outside ABL UEFI memory map (fd/mb1/mb2/pay/fdt): ");
         print_s(ok_fd ? u"1/" : u"0/");
         print_s(ok_mb ? u"1/" : u"0/");
         print_s(ok_mb2 ? u"1/" : u"0/");
-        print_s(ok_py ? u"1\r\n" : u"0\r\n");
+        print_s(ok_py ? u"1/" : u"0/");
+        print_s(ok_fdt ? u"1\r\n" : u"0\r\n");
         print_s(u"[CHAIN] Refusing unsafe write; returning to menu in 5s.\r\n");
         gBS->FreePool(mmap_buf);
-        gBS->FreePages(tramp_pa, 1);
         wait_key_or_delay(5);
         return EFI_INVALID_PARAMETER;
     }
 
-    /* Update mailbox addresses after validation (before jumping) */
+    /* Update validated mailbox and FDT addresses before jumping */
     args->MailboxAddr  = ls.mailbox_addr;
     args->MailboxAddr2 = ls.mailbox_addr2;
-    for (UINT64 a = tramp_pa; a < tramp_pa + 4096ULL; a += dline) {
-        __asm__ volatile("dc cvac, %0" :: "r"(a) : "memory");
+    args->FdtDst       = fdt_dst;
+    print_kv_hex(u"[CHAIN] FDT dst     : ", fdt_dst);
+
+    /* Clean args, trampoline, FDT, FD source, and payload source to PoC before MMU is turned off */
+    dcache_clean_range(args_addr, sizeof(HANDOFF_ARGS), dline);
+    dcache_clean_range(tramp_addr, tramp_len, dline);
+    dcache_clean_range(fdt_src_addr, sizeof(gMinimalFdt), dline);
+    dcache_clean_range((UINT64)(UINTN)ls.fd_buf, ls.fd_size, dline);
+    if (ls.pay_buf && ls.pay_size > 0) {
+        dcache_clean_range((UINT64)(UINTN)ls.pay_buf, ls.pay_size, dline);
     }
-    __asm__ volatile("dsb sy" ::: "memory");
+    __asm__ volatile("dsb sy\n\tic iallu\n\tdsb sy\n\tisb" ::: "memory");
 
     print_s(u"[CHAIN] Exiting BootServices and jumping to SILICIUM_UEFI.fd...\r\n");
 
@@ -612,7 +652,7 @@ EFI_STATUS EFIAPI efi_main(IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *Syste
         if (EFI_ERROR(st)) break;
         st = gBS->ExitBootServices(ImageHandle, map_key);
         if (!EFI_ERROR(st)) {
-            ((TRAMPOLINE_FN)(UINTN)tramp_pa)(args);
+            ((TRAMPOLINE_FN)(UINTN)tramp_addr)(args);
             for (;;) __asm__ volatile("wfe");
         }
     }

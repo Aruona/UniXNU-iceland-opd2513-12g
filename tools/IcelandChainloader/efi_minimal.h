@@ -250,16 +250,23 @@ _Static_assert(offsetof(EFI_FILE_PROTOCOL, GetInfo) == 0x40, "File.GetInfo offse
 
 /* Hand-off descriptor passed to the position-independent trampoline page */
 typedef struct {
-    UINT64 FdSrc;
-    UINT64 FdDst;
-    UINT64 FdSize;
-    UINT64 PayloadSrc;
-    UINT64 PayloadDst;
-    UINT64 PayloadSize;
-    UINT64 MailboxAddr;
-    UINT64 MailboxMagic;
-    UINT64 CookieAddr;
-    UINT64 MailboxAddr2;
+    UINT64 FdSrc;        /* +0x00 */
+    UINT64 FdDst;        /* +0x08 */
+    UINT64 FdSize;       /* +0x10 */
+    UINT64 PayloadSrc;   /* +0x18 */
+    UINT64 PayloadDst;   /* +0x20 */
+    UINT64 PayloadSize;  /* +0x28 */
+    UINT64 MailboxAddr;  /* +0x30 */
+    UINT64 MailboxMagic; /* +0x38 */
+    UINT64 CookieAddr;   /* +0x40 */
+    UINT64 MailboxAddr2; /* +0x48 */
+    UINT64 FdtSrc;       /* +0x50 */
+    UINT64 FdtDst;       /* +0x58 */
+    UINT64 FdtSize;      /* +0x60 */
 } HANDOFF_ARGS;
+
+_Static_assert(offsetof(HANDOFF_ARGS, FdtSrc) == 80, "HANDOFF_ARGS.FdtSrc offset");
+_Static_assert(offsetof(HANDOFF_ARGS, FdtDst) == 88, "HANDOFF_ARGS.FdtDst offset");
+_Static_assert(offsetof(HANDOFF_ARGS, FdtSize) == 96, "HANDOFF_ARGS.FdtSize offset");
 
 #endif /* ICELAND_EFI_MINIMAL_H */

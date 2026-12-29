@@ -337,6 +337,30 @@ jobs:
           else
             git -C UniXNU apply "$GITHUB_WORKSPACE/device/overlays/core-embed-payload-ramdiskdxe.patch"
           fi
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('UniXNU/scripts/unixnu/devicetree.py')
+          text = p.read_text(encoding='utf-8')
+          if "'#address-cells'" not in text:
+              old_u32 = "U32 = {'phandle', "
+              assert old_u32 in text, 'U32 set not found in devicetree.py'
+              text = text.replace(old_u32, "U32 = {'phandle', '#address-cells', ", 1)
+          if "'AAPL,phandle'" not in text:
+              anchor = "        elif key in U32:\n            properties.append((key, struct.pack('<I', entry.scalar(key))))\n"
+              replacement = (
+                  "        elif key in U32:\n"
+                  "            properties.append((key, struct.pack('<I', entry.scalar(key))))\n"
+                  "            if key == 'phandle':\n"
+                  "                properties.append(('AAPL,phandle', struct.pack('<I', entry.scalar(key))))\n"
+              )
+              assert anchor in text, 'U32 handler anchor not found in devicetree.py'
+              text = text.replace(anchor, replacement, 1)
+          p.write_text(text, encoding='utf-8')
+          updated = p.read_text(encoding='utf-8')
+          assert "'AAPL,phandle'" in updated and "'#address-cells'" in updated
+          print('Patched devicetree.py to emit AAPL,phandle and #address-cells')
+          PY
+          python3 -m py_compile UniXNU/scripts/unixnu/devicetree.py
 
       - name: Compute deterministic cache metadata
         id: cache-meta

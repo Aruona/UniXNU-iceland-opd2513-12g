@@ -176,7 +176,8 @@ def main():
         if b.returncode == 0 and b.stdout.strip():
             extra_paths.append(str(Path(b.stdout.strip()) / 'bin'))
     os.environ['PATH'] = ':'.join([*extra_paths, os.environ.get('PATH', '')])
-    os.environ['TOOLCHAIN'] = f'macos-llvm-{llvm_bin}-{digest(sdk / "SDKSettings.json")[:12]}'
+    os.environ['TOOLCHAIN'] = f'macos-llvm-nopkg-{llvm_bin}-{digest(sdk / "SDKSettings.json")[:12]}'
+    os.environ['PKG_CONFIG'] = '/usr/bin/false'
     os.environ['PYTHONDONTWRITEBYTECODE'] = '1'
     os.environ['PYTHONHASHSEED'] = '1'
     os.environ['ZERO_AR_DATE'] = '1'

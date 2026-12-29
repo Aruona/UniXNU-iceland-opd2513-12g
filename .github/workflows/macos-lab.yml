@@ -826,19 +826,23 @@ jobs:
           # not with verified-root policy hash tables, so no --object *.vroot.
           ./unixnu build userdata --os macos-27
 
-      - name: Stage small debug artifacts (UEFI FD + boot.json + as-built includes)
+      - name: Stage small debug artifacts (UEFI FD encrypted + boot.json + as-built includes)
         if: success() || failure()
         run: |
           mkdir -p artifacts-small
           FD=$(find uefi-iceland/Build -name 'SILICIUM_UEFI.fd' 2>/dev/null | head -1)
           echo FD=$FD; ls -la $FD || true
-          [ -n "$FD" ] && cp "$FD" artifacts-small/ || true
+          if [ -n "$FD" ] && [ -f "$FD" ]; then
+            openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt \
+              -in "$FD" -out artifacts-small/SILICIUM_UEFI.fd.enc -pass env:UNIXNU_LAB_PASSWORD
+          fi
           cp uefi-iceland/Platforms/OnePlus/icelandPkg/Include/APRIORI.inc artifacts-small/ 2>/dev/null || true
           cp uefi-iceland/Platforms/OnePlus/icelandPkg/Include/DXE.inc artifacts-small/ 2>/dev/null || true
           cp UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/boot/boot.json artifacts-small/ 2>/dev/null || true
           cp UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/runtime/generated.json artifacts-small/ 2>/dev/null || true
           cp UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/logs/runtime.log artifacts-small/ 2>/dev/null || true
           cp "$HOME/unixnu-out/iceland/ath12k-wifi-macos27/build-report.json" artifacts-small/ath12k-build-report.json 2>/dev/null || true
+          cp turnipmetal-work/TurnipMetal.json artifacts-small/TurnipMetal.json 2>/dev/null || true
           ls -la artifacts-small
       - uses: actions/upload-artifact@v4
         if: success() || failure()
@@ -848,19 +852,26 @@ jobs:
           if-no-files-found: warn
           retention-days: 3
 
-      - name: Stage device artifacts
+      - name: Stage device artifacts (AES-256 encrypted)
         if: success() || failure()
         env:
           BUILD_ROOT_STORAGE: ${{ inputs.root_storage }}
         run: |
-          mkdir -p artifacts
+          rm -rf artifacts artifacts-raw
+          mkdir -p artifacts artifacts-raw
           target=UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos
           for f in "$target/boot/boot.img" "$target/payload/payload.img" "$target/kernel/kernel.macho" "$target/package.manifest.json" "$target/runtime/data.dbr"; do
-            [ -f "$f" ] && cp "$f" artifacts/ || echo "NOTE: missing $f"
+            [ -f "$f" ] && cp "$f" artifacts-raw/ || echo "NOTE: missing $f"
           done
+          [ -f turnipmetal-work/TurnipMetal.json ] && cp turnipmetal-work/TurnipMetal.json artifacts-raw/ || true
+          if [ -n "$(ls -A artifacts-raw 2>/dev/null)" ]; then
+            tar -C artifacts-raw -cf - . | openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt \
+              -out artifacts/iceland-12g-macos-27.tar.enc -pass env:UNIXNU_LAB_PASSWORD
+          fi
+          rm -rf artifacts-raw
           if [ "$BUILD_ROOT_STORAGE" = true ] && [ -f "$target/userdata/userdata-root.img" ]; then
-            [ -f "$target/userdata/userdata-root.json" ] && cp "$target/userdata/userdata-root.json" artifacts/ || true
-            zstd -T0 -3 --sparse "$target/userdata/userdata-root.img" -o artifacts/userdata-root.img.zst
+            zstd -T0 -3 --sparse "$target/userdata/userdata-root.img" -c | openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt \
+              -out artifacts/userdata-root.img.zst.enc -pass env:UNIXNU_LAB_PASSWORD
           fi
           ls -lh artifacts/
       - uses: actions/upload-artifact@v4

@@ -733,7 +733,10 @@ jobs:
         id: build-turnipmetal
         run: |
           set -euo pipefail
-          brew install llvm cmake meson ninja bison glslang ccache || true
+          python3 -m pip install --quiet meson mako pyyaml packaging
+          if [ "${{ runner.arch }}" != "X64" ]; then
+            command -v ccache >/dev/null 2>&1 || brew install ccache || true
+          fi
           python3 device/scripts/build-iceland-turnipmetal.py \
             --turnipmetal "$PWD/TurnipMetal" \
             --work "$PWD/turnipmetal-work" \

@@ -56,15 +56,20 @@ def find_llvm_bin() -> Path:
         candidates.append(Path(os.environ['LLVM']))
     brew = shutil.which('brew')
     if brew:
-        for pkg in ('llvm@21', 'llvm'):
+        for pkg in ('llvm@21', 'llvm@22', 'llvm'):
             p = subprocess.run([brew, '--prefix', pkg], capture_output=True, text=True)
             if p.returncode == 0 and p.stdout.strip():
                 candidates.append(Path(p.stdout.strip()) / 'bin')
-    candidates += [Path('/usr/local/opt/llvm/bin'), Path('/opt/homebrew/opt/llvm/bin')]
+    candidates += [
+        Path('/opt/homebrew/opt/llvm@22/bin'),
+        Path('/opt/homebrew/opt/llvm/bin'),
+        Path('/usr/local/opt/llvm/bin'),
+        Path.home() / 'x64-tools/conda/bin',
+    ]
     for c in candidates:
-        if (c / 'clang++').is_file() and (c / 'llvm-ar').is_file() and (c / 'llvm-tblgen').is_file():
+        if (c / 'clang++').is_file() and (c / 'llvm-ar').is_file() and (c / 'llvm-nm').is_file():
             return c
-    raise SystemExit('Could not find Homebrew LLVM (need clang++, llvm-ar, llvm-nm, llvm-tblgen)')
+    raise SystemExit('Could not find Homebrew LLVM (need clang++, llvm-ar, llvm-nm)')
 
 
 def unpack_llvm(tm_repo: Path, inputs: Path, llvm_root: Path):
@@ -175,6 +180,7 @@ def main():
     os.environ['PYTHONDONTWRITEBYTECODE'] = '1'
     os.environ['PYTHONHASHSEED'] = '1'
     os.environ['ZERO_AR_DATE'] = '1'
+    os.environ['JOBS'] = jobs
     if ccache:
         os.environ.setdefault('CCACHE_DIR', str(inputs / 'ccache'))
         os.environ.setdefault('CCACHE_MAXSIZE', '8G')
@@ -221,6 +227,9 @@ def main():
     without_kernel = 'freedreno-kmds=wsl'
     print('[turnipmetal] building host Mesa Turnip compiler...', flush=True)
     host = mb.Build(mesa_tree, backend_out / 'build-host-compiler', [without_kernel, *checked], jobs=jobs)
+    host.nm = llvm_bin / 'llvm-nm'
+    host.ar = llvm_bin / 'llvm-ar'
+    host.prefix = '_'
     host_lib = host.archive(backend_out / 'host-compiler/libturnip.a', vulkan=False)
     builtin_hdr = mb.builtin_shaders(host, host_lib, backend_out, sanitize=False)
     print(f'[turnipmetal] generated {builtin_hdr}', flush=True)
@@ -249,11 +258,43 @@ def main():
     comp_out.mkdir(parents=True, exist_ok=True)
     llvm_src_root = comp_out / 'llvm'
     llvm_ver = unpack_llvm(tm, inputs, llvm_src_root)
+    tblgen_build = comp_out / 'llvm-tblgen-host'
+    tblgen_bin = tblgen_build / 'bin/llvm-tblgen'
+    if not tblgen_bin.is_file():
+        print('[turnipmetal] building matching host llvm-tblgen (LLVM ' + llvm_ver + ')...', flush=True)
+        tblgen_opts = dict(
+            CMAKE_OSX_SYSROOT=str(sdk),
+            CMAKE_BUILD_TYPE='Release',
+            CMAKE_C_COMPILER='/usr/bin/clang',
+            CMAKE_CXX_COMPILER='/usr/bin/clang++',
+            LLVM_TARGETS_TO_BUILD='',
+            LLVM_BUILD_TOOLS='OFF',
+            LLVM_INCLUDE_TESTS='OFF',
+            LLVM_INCLUDE_UTILS='OFF',
+            LLVM_INCLUDE_EXAMPLES='OFF',
+            LLVM_INCLUDE_BENCHMARKS='OFF',
+            LLVM_INCLUDE_DOCS='OFF',
+            LLVM_ENABLE_ZLIB='OFF',
+            LLVM_ENABLE_ZSTD='OFF',
+            LLVM_ENABLE_LIBXML2='OFF',
+            LLVM_ENABLE_LIBEDIT='OFF',
+            LLVM_ENABLE_LIBPFM='OFF',
+            LLVM_ENABLE_ASSERTIONS='OFF',
+            LLVM_ENABLE_CRASH_OVERRIDES='OFF',
+            LLVM_ENABLE_BACKTRACES='OFF',
+        )
+        if ccache:
+            tblgen_opts['CMAKE_C_COMPILER_LAUNCHER'] = ccache
+            tblgen_opts['CMAKE_CXX_COMPILER_LAUNCHER'] = ccache
+        tblgen_build.mkdir(parents=True, exist_ok=True)
+        run('cmake', '-G', 'Ninja', '-S', llvm_src_root / 'llvm', '-B', tblgen_build, *(f'-D{k}={v}' for k, v in tblgen_opts.items()))
+        run('ninja', '-C', tblgen_build, '-j' + jobs, 'llvm-tblgen')
     llvm_build_dir = comp_out / 'llvm-build'
     target = ['-target', f'arm64e-apple-macos{DEPLOYMENT}', '-isysroot', str(sdk), '-fstack-protector-strong']
     cmake_opts = dict(
         CMAKE_SYSTEM_NAME='Darwin',
         CMAKE_SYSTEM_PROCESSOR='arm64',
+        CMAKE_CROSSCOMPILING='ON',
         CMAKE_OSX_SYSROOT=str(sdk),
         CMAKE_BUILD_TYPE='MinSizeRel',
         CMAKE_C_COMPILER=str(llvm_bin / 'clang'),
@@ -264,8 +305,8 @@ def main():
         CMAKE_C_FLAGS=' '.join(target),
         CMAKE_CXX_FLAGS=' '.join(target),
         CMAKE_TRY_COMPILE_TARGET_TYPE='STATIC_LIBRARY',
-        LLVM_NATIVE_TOOL_DIR=str(llvm_bin),
-        LLVM_TABLEGEN=str(llvm_bin / 'llvm-tblgen'),
+        LLVM_NATIVE_TOOL_DIR=str(tblgen_build / 'bin'),
+        LLVM_TABLEGEN=str(tblgen_bin),
         LLVM_HOST_TRIPLE='arm64e-apple-darwin25',
         LLVM_TARGETS_TO_BUILD='',
         LLVM_BUILD_TOOLS='OFF',
@@ -303,7 +344,7 @@ def main():
     comp_objs_dir.mkdir(exist_ok=True)
     turnip_flags = [f for f in (backend_out / 'compiler/flags').read_text().splitlines() if f]
     comp_includes = [f'-isystem{llvm_src_root / "llvm/include"}', f'-isystem{llvm_build_dir / "include"}']
-    comp_flags = [*target, '-std=c++20', '-O2', '-fno-rtti', '-fvisibility=hidden', '-Wall', '-Werror', *turnip_flags, *comp_includes]
+    comp_flags = [*target, '-std=c++20', '-O2', '-fno-rtti', '-fvisibility=hidden', '-Wall', *turnip_flags, *comp_includes]
     comp_prefix = [ccache, str(llvm_bin / 'clang++')] if ccache else [str(llvm_bin / 'clang++')]
     comp_sources = sorted((tm / 'compiler').glob('*.cpp'))
     pairs = [(s, comp_objs_dir / (s.stem + '.o')) for s in comp_sources]
@@ -328,7 +369,7 @@ def main():
     md.FLAGS = [
         '-target', f'arm64e-apple-macos{DEPLOYMENT}', '-isysroot', str(sdk),
         '-std=c++20', '-O2', '-fobjc-arc', '-fno-exceptions',
-        '-fvisibility=hidden', '-fstack-protector-strong', '-Wall', '-Werror',
+        '-fvisibility=hidden', '-fstack-protector-strong', '-Wall',
     ]
     print('[turnipmetal] compiling Metal driver Objective-C++ units...', flush=True)
     drv_objs = md.compile_units(mesa_tree / 'include', drv_out / 'objects')

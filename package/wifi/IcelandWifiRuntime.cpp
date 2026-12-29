@@ -163,7 +163,12 @@ void pLog(int level, const char *line) {
     if (!line || !line[0]) return;
     static uint32_t nLog = 0;
     const bool important = (level <= 4) ||
-                           (level <= 6 && (hasSubstr(line, "peach ") || hasSubstr(line, "wifi-net: join") ||
+                           (level <= 6 && (hasSubstr(line, "peach ") || hasSubstr(line, "WCN7860") ||
+                                           hasSubstr(line, "wcn7860") || hasSubstr(line, "qmi ") ||
+                                           hasSubstr(line, "qdss") || hasSubstr(line, "aux_uc") ||
+                                           hasSubstr(line, "radio pair") || hasSubstr(line, "station power") ||
+                                           hasSubstr(line, "host capability") || hasSubstr(line, "phy capability") ||
+                                           hasSubstr(line, "wifi-net: join") ||
                                            hasSubstr(line, "wifi-net: link") || hasSubstr(line, "wifi-net: dhcp") ||
                                            hasSubstr(line, "wifi-net: en0 ") || hasSubstr(line, "wifi-net: tx ") ||
                                            hasSubstr(line, "wifi-net: rx no ") || hasSubstr(line, "wifi-net: buffers live") ||

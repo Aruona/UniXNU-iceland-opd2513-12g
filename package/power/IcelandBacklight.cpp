@@ -41,6 +41,7 @@
 
 extern "C" {
 #include "LidClamshell.h"
+void proc_selfname(char *, int);
 extern kmod_info_t g_kernel_kmod_info;
 extern volatile uint32_t native_legacy_swapstat[16] __attribute__((weak_import));
 int iceland_dpu_ubwc_live_test(uint64_t user_va, uint32_t size, uint32_t static_val,
@@ -83,11 +84,22 @@ constexpr uint8_t  kRegBrtLsb       = 0x04u;
 constexpr uint8_t  kRegBrtMsb       = 0x05u;
 
 constexpr uint32_t kMaxLevel        = 3542u; // Stock manual ceiling (12-bit KTZ8869)
+constexpr uint32_t kMinLitLevel     = 80u;   // Dim-readable slider floor (bar 0 never goes pitch black)
 constexpr uint32_t kDefaultLevel    = 1417u;
 constexpr uint32_t kMinNits         = 2u;
-constexpr uint32_t kMidNits         = 180u;
+constexpr uint32_t kMidNits         = 140u;
 constexpr uint32_t kMaxNits         = 600u;
 constexpr uint32_t kStepMs          = 16u;
+
+// 17-entry geometric marketing table (2..600 nits, 16.16 fixed-point: 2 * 300^(i/16))
+// matching macOS 27 CoreBrightness / Control Center 16-bar slider (UniXNU-sheng PR #244).
+static const int32_t kMacMarketingTable[17] = {
+    0x00020000, 0x0002dd95, 0x00041957, 0x0005df1f,
+    0x0008740a, 0x000c1e16, 0x00116750, 0x0018f782,
+    0x0023d70a, 0x00336f97, 0x0049d350, 0x006a147b,
+    0x00985b1c, 0x00da9ba5, 0x0139aa3b, 0x01c2838c,
+    0x02580000,
+};
 
 struct I2cBus {
     const char *name;
@@ -429,19 +441,28 @@ class IcelandBacklight : public IOService {
     }
 
     void publishCalibration() {
-        const int32_t table[3] = { (int32_t)(kMinNits << 16), (int32_t)(kMidNits << 16), (int32_t)(kMaxNits << 16) };
-        if (OSData *d = OSData::withBytes(table, sizeof(table))) { setProperty("backlight-marketing-table", d); d->release(); }
-        if (OSData *d = OSData::withBytes(&table[2], sizeof(table[2]))) { setProperty("LmaxProduct", d); d->release(); }
+        if (OSData *d = OSData::withBytes(kMacMarketingTable, sizeof(kMacMarketingTable))) {
+            setProperty("backlight-marketing-table", d);
+            d->release();
+        }
+        if (OSData *d = OSData::withBytes(&kMacMarketingTable[16], sizeof(kMacMarketingTable[16]))) {
+            setProperty("LmaxProduct", d);
+            d->release();
+        }
         if (OSNumber *n = OSNumber::withNumber(kMinNits, 32)) { setProperty("LminProduct", n); n->release(); }
         if (OSNumber *n = OSNumber::withNumber(kMidNits, 32)) { setProperty("LmidProduct", n); n->release(); }
         OSDictionary *cal = OSDictionary::withCapacity(6);
         if (cal) {
             const struct { const char *k; uint32_t v; } f[] = {
-                {"lMinProduct", kMinNits}, {"lMidProduct", kMidNits}, {"lMaxProduct", kMaxNits},
-                {"lMinPanel",   kMinNits}, {"lMidPanel",   kMidNits}, {"lMaxPanel",   kMaxNits},
+                {"lMinProduct", (uint32_t)kMacMarketingTable[0]},
+                {"lMidProduct", (uint32_t)kMacMarketingTable[12]},
+                {"lMaxProduct", (uint32_t)kMacMarketingTable[16]},
+                {"lMinPanel",   (uint32_t)kMacMarketingTable[0]},
+                {"lMidPanel",   (uint32_t)kMacMarketingTable[12]},
+                {"lMaxPanel",   (uint32_t)kMacMarketingTable[16]},
             };
             for (const auto &it : f) {
-                if (OSNumber *n = OSNumber::withNumber((uint64_t)it.v << 16, 32)) {
+                if (OSNumber *n = OSNumber::withNumber((uint64_t)it.v, 32)) {
                     cal->setObject(it.k, n);
                     n->release();
                 }
@@ -696,9 +717,19 @@ public:
             if (fixed <= 0) {
                 goal = 0;
             } else {
-                uint64_t scale = (uint64_t)kMaxNits << 16;
-                uint64_t sc = ((uint64_t)fixed * kMaxLevel + scale / 2ULL) / scale;
-                goal = sc < 1 ? 1u : (sc > kMaxLevel ? kMaxLevel : (uint32_t)sc);
+                const uint64_t minFixed = (uint64_t)(uint32_t)kMacMarketingTable[0];
+                const uint64_t maxFixed = (uint64_t)(uint32_t)kMacMarketingTable[16];
+                uint64_t f = (uint64_t)(uint32_t)fixed;
+                if (f <= minFixed) {
+                    goal = kMinLitLevel;
+                } else if (f >= maxFixed) {
+                    goal = kMaxLevel;
+                } else {
+                    const uint64_t spanFixed = maxFixed - minFixed;
+                    const uint64_t spanLvl = kMaxLevel - kMinLitLevel;
+                    uint64_t sc = kMinLitLevel + ((f - minFixed) * spanLvl + spanFixed / 2ULL) / spanFixed;
+                    goal = sc < kMinLitLevel ? kMinLitLevel : (sc > kMaxLevel ? kMaxLevel : (uint32_t)sc);
+                }
             }
         } else if (OSNumber *brt = OSDynamicCast(OSNumber, dict->getObject("brightness"))) {
             int32_t v = (int32_t)brt->unsigned32BitValue();
@@ -711,9 +742,11 @@ public:
             return kIOReturnSuccess;
         }
         setCount++;
-        if (setCount <= 12u) {
-            iceland_power_log("[backlight] set #%u goal=%u ms=%u (writes=%u errs=%u)\n",
-                              setCount, goal, ms, gWriteCount, gWriteErrors);
+        if (setCount <= 16u || (setCount % 50u) == 0u) {
+            char who[20] = "";
+            proc_selfname(who, sizeof(who));
+            iceland_power_log("[backlight] set #%u (%s) goal=%u ms=%u (writes=%u errs=%u)\n",
+                              setCount, who[0] ? who : "?", goal, ms, gWriteCount, gWriteErrors);
         }
         __atomic_store_n(&gRequest, (1ULL << 63) | ((uint64_t)goal << 16) | ms, __ATOMIC_RELEASE);
         reqTimer->setTimeoutUS(1);

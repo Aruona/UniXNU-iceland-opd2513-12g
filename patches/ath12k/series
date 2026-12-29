@@ -1,0 +1,8 @@
+# Source-level WCN7860 / Peach (17cb:110e) enablement for UniXNU Ath12kWifi (Linux v7.0.14)
+# Applied on top of UniXNU-sheng/drivers/Ath12kWifi out/ath12k-src by scripts/build-iceland-ath12k-wifi.py
+0001-ath12k-wcn7860-peach.patch
+0002-ath12k-wcn7860-qdss-config.patch
+0003-ath12k-wcn7860-host-cap.patch
+0006-ath12k-dp-rx-purge-incomplete-msdu.patch
+0012-ath12k-station-txpower-per-vdev.patch
+0013-ath12k-no-asynchronous-sbs.patch

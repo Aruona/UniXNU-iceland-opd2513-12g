@@ -154,6 +154,31 @@ jobs:
           ref: main
           path: Adreno740
 
+      - name: Patch Adreno740 NativeAdrenoMemory.h for VM16K on 4K hardware granule
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('Adreno740/NativeAdrenoMemory.h')
+          s = p.read_text(encoding='utf-8')
+          old = (
+              "    return state.kernel_page_bytes==p && state.kernel_map_page_bytes==p &&\n"
+              "        ((state.tcr>>14)&3)==(p==4096?0u:2u) && ((state.tcr>>30)&3)==(p==4096?2u:1u) &&\n"
+              "        (state.sctlr&1) && (state.ttbr1&UINT64_C(0x0000fffffffff000)) &&\n"
+              "        !(state.ttbr1&uint64_t(p-1)&~UINT64_C(1));"
+          )
+          new = (
+              "    const bool hw4k = ((state.tcr>>14)&3)==0u && ((state.tcr>>30)&3)==2u &&\n"
+              "        !(state.ttbr1&UINT64_C(0xffe));\n"
+              "    const bool hw16k = p==16384 && ((state.tcr>>14)&3)==2u && ((state.tcr>>30)&3)==1u &&\n"
+              "        !(state.ttbr1&UINT64_C(0x3ffe));\n"
+              "    return state.kernel_page_bytes==p && state.kernel_map_page_bytes==p &&\n"
+              "        (hw4k || hw16k) && (state.sctlr&1) && (state.ttbr1&UINT64_C(0x0000fffffffff000));"
+          )
+          assert old in s, 'NativeAdrenoCpuGeometryMatches anchor not found in NativeAdrenoMemory.h'
+          p.write_text(s.replace(old, new, 1), encoding='utf-8')
+          print('Patched Adreno740/NativeAdrenoMemory.h for VM16K (4K HW granule + 16K logical VM)')
+          PY
+
       - name: Check out NativeMetal (Adreno 840 A8XX addon)
         uses: actions/checkout@v4
         with:
@@ -416,6 +441,7 @@ jobs:
         run: |
           mkdir -p device/.cache/firmware
           cp -r firmware/.cache/firmware/. device/.cache/firmware/ 2>/dev/null || echo "NOTE: firmware bundle has no .cache/firmware yet"
+          ls -la device/.cache/firmware/bt device/.cache/firmware/wifi/peach
           mkdir -p uefi-iceland/Binaries
           if [ -d firmware/Binaries/iceland ]; then cp -r firmware/Binaries/iceland uefi-iceland/Binaries/; fi
           test -d uefi-iceland/Binaries/iceland/QcomPkg/Drivers/UFSDxe || echo "NOTE: vendor DXE not staged yet"
@@ -630,6 +656,14 @@ jobs:
           if [ ! -f "UniXNU/drivers/Adreno740/NativeAdrenoABI.h" ]; then
             cp -r "$GITHUB_WORKSPACE/Adreno740" "UniXNU/drivers/Adreno740"
           fi
+          # Ensure VM16K-patched NativeAdrenoMemory.h is propagated to both UniXNU and assembled tree copies
+          for dst in "$TREE/drivers/Adreno740/NativeAdrenoMemory.h" "UniXNU/drivers/Adreno740/NativeAdrenoMemory.h"; do
+            if [ -f "$dst" ]; then
+              cp "$GITHUB_WORKSPACE/Adreno740/NativeAdrenoMemory.h" "$dst"
+              grep -q "const bool hw4k" "$dst"
+              echo "verified VM16K NativeAdrenoMemory.h at $dst"
+            fi
+          done
           ls -la "$TREE/drivers/Adreno740/NativeAdrenoABI.h" "$TREE/drivers/GopFramebuffer/NativeGOPWire.h"
 
       - name: Restore build outputs
@@ -663,7 +697,7 @@ jobs:
           fi
           mkdir -p "$HOME/unixnu-out/iceland"
           PYTHONPATH="$PWD/UniXNU/scripts" UNIXNU_XNU_ARCH=arm64e UNIXNU_IOS_VERSION=27.0 \
-            python3 UniXNU-sheng/scripts/build-ath12k-wifi.py UniXNU-sheng/drivers/Ath12kWifi \
+            python3 device/scripts/build-iceland-ath12k-wifi.py UniXNU-sheng/drivers/Ath12kWifi \
             "$HOME/unixnu-out/iceland/ath12k-wifi-macos27"
           ls "$HOME/unixnu-out/iceland/ath12k-wifi-macos27"/*.o | wc -l
           echo "ICELAND_ATH12K_OBJS_DIR=$HOME/unixnu-out/iceland/ath12k-wifi-macos27" >> "$GITHUB_ENV"
@@ -747,6 +781,9 @@ jobs:
           cp uefi-iceland/Platforms/OnePlus/icelandPkg/Include/APRIORI.inc artifacts-small/ 2>/dev/null || true
           cp uefi-iceland/Platforms/OnePlus/icelandPkg/Include/DXE.inc artifacts-small/ 2>/dev/null || true
           cp UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/boot/boot.json artifacts-small/ 2>/dev/null || true
+          cp UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/runtime/generated.json artifacts-small/ 2>/dev/null || true
+          cp UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/logs/runtime.log artifacts-small/ 2>/dev/null || true
+          cp "$HOME/unixnu-out/iceland/ath12k-wifi-macos27/build-report.json" artifacts-small/ath12k-build-report.json 2>/dev/null || true
           ls -la artifacts-small
       - uses: actions/upload-artifact@v4
         if: success() || failure()

@@ -174,8 +174,8 @@ void m31Eusb2PhyInit(bool host) {
     }
 
     const uint32_t orig54 = ld32(gHsPhy.va + 0x54u / 4u);
-    const uint32_t origFsel = orig54 & 0x70u;
-    if (origFsel == 0x40u || origFsel == 0x60u) gDetectedFsel = origFsel;
+    // SM8850P M31 eUSB2 PHY runs off the 38.4 MHz XO (FSEL=0x60, upstream Issue #16).
+    // ABL may leave 0x40 in hsphy+0x54; never let it overwrite gDetectedFsel.
     const uint32_t fsel = gDetectedFsel;
 
     // Pulse GCC_QUSB2PHY_PRIM_BCR (0x12000): assert >= 100 us, then deassert.
@@ -1120,9 +1120,7 @@ extern "C" bool qcom_dwc3_bring_up(void) {
     readOrientation();
     if (gHsPhy.va) {
         const uint32_t boot54 = gHsPhy.va[0x54u / 4u];
-        if ((boot54 & 0x70u) == 0x40u || (boot54 & 0x70u) == 0x60u) {
-            gDetectedFsel = boot54 & 0x70u;
-        }
+        // Keep gDetectedFsel = 0x60u (38.4 MHz XO on SM8850P, upstream Issue #16).
         iceland_power_log("iceland-usb: boot hsphy54=0x%08x fsel=0x%x tcsr5c=0x%08x\n",
                           boot54, gDetectedFsel, gTcsr.va ? gTcsr.va[0x5cu / 4u] : 0u);
     }

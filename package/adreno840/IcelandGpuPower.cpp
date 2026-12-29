@@ -74,6 +74,9 @@ volatile uint64_t native_adreno_fence_phys = 0;
 #include "NativeAdrenoSubmit.h"
 #include "NativeAdrenoUserClient.h"
 #include "NativeAdrenoMemory.h"
+#ifdef ICELAND_TURNIP_METAL
+#include "IcelandTurnipBridge.h"
+#endif
 
 extern "C" IOReturn native_adreno_publish(NativeAdrenoVm *, NativeAdrenoSubmit *, NativeAdrenoRing *, const NativeAdrenoRingClock *,
     const NativeAdrenoTimer *, const NativeAdrenoAbiDeviceInfo *, uint32_t, uint32_t);
@@ -765,6 +768,9 @@ void gpuIrq(void *) {
     }
     gIrqCount = gIrqCount + 1;
     if (handled && r.status) native_adreno_gpu_interrupt(r.status);
+#ifdef ICELAND_TURNIP_METAL
+    if (handled && r.status && iceland_turnip_active()) iceland_turnip_irq();
+#endif
     thread_wakeup(event_t(&gIrqCount));
 }
 
@@ -1510,6 +1516,47 @@ void run10(unsigned mode) {
     if (mode == 11 && m.step >= 8) gpuDcvsStart();
 }
 
+#ifdef ICELAND_TURNIP_METAL
+static uint32_t turnipGpuRd32(uint32_t reg) { return gpuRd(reg); }
+static void turnipGpuWr32(uint32_t reg, uint32_t val) { gpuWr(reg, val); }
+static uint64_t turnipGpuRd64(uint32_t reg) {
+    const uint32_t lo = gpuRd(reg);
+    const uint32_t hi = gpuRd(reg + 1);
+    return uint64_t(lo) | (uint64_t(hi) << 32);
+}
+static IOReturn turnipRingSubmit(const uint32_t *words, size_t count, uint32_t *seq) {
+    return gRing.submit(words, count, seq);
+}
+static uint32_t turnipRingCompleted(void) {
+    __asm__ volatile("dsb sy" ::: "memory");
+    return gGpuCpu[2] ? gGpuCpu[2][1] : 0u;
+}
+static bool turnipIsSleeping(void) {
+    return __atomic_load_n(&gGpuSleepLocked, __ATOMIC_ACQUIRE) != 0u;
+}
+static bool turnipIsAwake(void) {
+    return __atomic_load_n(&gGpuSleepParked, __ATOMIC_ACQUIRE) == 0u;
+}
+static void turnipNotifyWork(void) {
+    if (__atomic_load_n(&gDcvsIdleSleep, __ATOMIC_ACQUIRE) &&
+        ml_get_interrupts_enabled() && !ml_at_interrupt_context() && get_preemption_level() == 0) {
+        if (__atomic_exchange_n(&gDcvsIdleSleep, 0u, __ATOMIC_ACQ_REL))
+            thread_wakeup(event_t(&gDcvsWait));
+    }
+}
+static void turnipLogLine(const char *s) {
+    if (!s) return;
+    while (*s) opd2513_log_putc(*s++);
+}
+extern "C" IOReturn iceland_gpu_new_user_client(IOService *service, task_t owningTask, void *securityID,
+    UInt32 type, OSDictionary *properties, IOUserClient **handler, unsigned limit) {
+    if (iceland_turnip_active()) {
+        return iceland_turnip_new_user_client(service, owningTask, securityID, type, properties, handler);
+    }
+    return native_adreno_new_user_client(service, owningTask, securityID, type, properties, handler, limit);
+}
+#endif
+
 void publishMetal() {
     Metal &m = gMetal;
     m.stage = 1;
@@ -1542,8 +1589,49 @@ void publishMetal() {
     IOService *accelerator = native_adreno_accelerator_allocate();
     if (!accelerator) { m.status = kIOReturnNoMemory; return; }
     if (!accelerator->init()) { accelerator->release(); m.status = kIOReturnError; return; }
-    accelerator->setProperty("MetalPluginName", "NativeAdrenoMetal");
-    accelerator->setProperty("MetalPluginClassName", "NativeAdrenoMetalDevice");
+
+    bool useTurnip = false;
+#ifdef ICELAND_TURNIP_METAL
+    unsigned turnipArg = 1;
+    PE_parse_boot_argn("gpu-turnip", &turnipArg, sizeof turnipArg);
+    if (turnipArg != 0) {
+        const IOReturn trc = iceland_turnip_start(
+            accelerator,
+            reinterpret_cast<volatile uint8_t *>(gSmmu.va),
+            bank0(),
+            gDeviceInfo.chip_id,
+            gM10.input_bits,
+            gM10.output_bits,
+            gM8.buf,
+            GpuBufferCount,
+            turnipGpuRd32,
+            turnipGpuWr32,
+            turnipGpuRd64,
+            turnipRingSubmit,
+            turnipRingCompleted,
+            turnipIsSleeping,
+            turnipIsAwake,
+            turnipNotifyWork,
+            turnipLogLine);
+        if (trc == kIOReturnSuccess) {
+            useTurnip = true;
+        } else {
+            IOLog("iceland-gpu: TurnipMetal start failed (0x%x), falling back to NativeAdrenoMetal\n", unsigned(trc));
+        }
+    }
+#endif
+    if (useTurnip) {
+        accelerator->setProperty("MetalPluginName", "TurnipMetal");
+        accelerator->setProperty("MetalPluginClassName", "TurnipMetalDevice");
+        accelerator->setProperty("IOGLBundleName", "AppleMetalOpenGLRenderer");
+        if (OSNumber *cores = OSNumber::withNumber(6ULL, 32)) {
+            accelerator->setProperty("gpu-core-count", cores);
+            cores->release();
+        }
+    } else {
+        accelerator->setProperty("MetalPluginName", "NativeAdrenoMetal");
+        accelerator->setProperty("MetalPluginClassName", "NativeAdrenoMetalDevice");
+    }
     static char sandboxClients[768] =
         "WindowServer,loginwindow,Dock,Finder,SystemUIServer,iconservicesagent,"
         "ControlCenter,NotificationCenter,CoreServicesUIAgent,Spotlight,MTLCompilerService,"
@@ -1568,8 +1656,8 @@ void publishMetal() {
     accelerator->registerService();
     m.registered = 1;
     m.stage = 5;
-    IOLog("iceland-gpu: AGXAccelerator published (IOAccelerator, MetalPluginName=NativeAdrenoMetal, chip_id=0x%08x)\n",
-          gDeviceInfo.chip_id);
+    IOLog("iceland-gpu: AGXAccelerator published (IOAccelerator, MetalPluginName=%s, chip_id=0x%08x)\n",
+          useTurnip ? "TurnipMetal" : "NativeAdrenoMetal", gDeviceInfo.chip_id);
 }
 
 void logSummary(const ig_result &r, unsigned have) {

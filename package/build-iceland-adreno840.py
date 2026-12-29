@@ -328,11 +328,108 @@ def main():
     for src in cpp_sources:
         dst = objs_dir / (src.stem + '.o')
         extra = ('-include', str(a840_dir / 'NativeAdrenoGpuContext.h')) if src.name == 'NativeAdrenoPublish.cpp' else ()
+        if src.name == 'IcelandGpuPower.cpp' and os.environ.get('ICELAND_TURNIPMETAL_DIR'):
+            extra = (*extra, '-DICELAND_TURNIP_METAL=1')
         # The original Adreno740 header predates the idle-ring restore API.
         if src.name == 'NativeAdrenoRing.cpp' and 'restorePreemptState' not in (adreno_dir / 'NativeAdrenoRing.h').read_text():
             extra = ('-DICELAND_LEGACY_ADRENO_RING',)
         compile_cpp(src, dst, extra)
         objects.append(dst)
+
+    # 3b. Optional TurnipMetal v1.1.0 kernel core (GpuDevice/GpuSpace/GpuUserClient + IOSurface bindings)
+    tm_env = os.environ.get('ICELAND_TURNIPMETAL_DIR', '').strip()
+    tm_dir = Path(tm_env).resolve() if tm_env else None
+    if tm_dir and (tm_dir / 'kernel/GpuDevice.cpp').is_file():
+        tm_kern = tm_dir / 'kernel'
+        tm_smmu = tm_kern / 'ArmSmmu4K'
+        tm_inc = ('-DICELAND_TURNIP_METAL=1', '-I', str(tm_kern), '-I', str(tm_smmu), '-I', str(tm_dir))
+
+        # Compile ArmSmmu4KPaged.c from TurnipMetal (does not collide with UniXNU ArmSmmu4K.c)
+        paged_o = objs_dir / 'ArmSmmu4KPaged.o'
+        compile_c(tm_smmu / 'ArmSmmu4KPaged.c', paged_o, tm_inc)
+        objects.append(paged_o)
+
+        tm_cpps = [
+            tm_kern / 'GpuCache.cpp',
+            tm_kern / 'GpuDevice.cpp',
+            tm_kern / 'GpuMemory.cpp',
+            tm_kern / 'GpuResidency.cpp',
+            tm_kern / 'GpuScheduler.cpp',
+            tm_kern / 'GpuSpace.cpp',
+            tm_kern / 'GpuSurfaceCache.cpp',
+            tm_kern / 'GpuUserClient.cpp',
+            tm_kern / 'GpuWindows.cpp',
+            a840_dir / 'IcelandTurnipBridge.cpp',
+        ]
+        for src in tm_cpps:
+            dst = objs_dir / ('turnip_' + src.stem + '.o')
+            extra = (*tm_inc, '-std=c++20')
+            compile_cpp(src, dst, extra)
+            objects.append(dst)
+
+        # Verify PAC ABI on TurnipMetal kernel objects (must NOT emit userspace blraaz)
+        for check_o in (paged_o, objs_dir / 'turnip_GpuUserClient.o', objs_dir / 'turnip_IcelandTurnipBridge.o'):
+            raw_o = check_o.read_bytes()
+            blraaz = 0
+            for seg in macho(raw_o)['segments']:
+                for sec in seg['sections']:
+                    if sec['name'] == '__text':
+                        fo, sz = sec['fileoff'], sec['size']
+                        for off in range(fo, fo + sz, 4):
+                            w = struct.unpack_from('<I', raw_o, off)[0]
+                            if (w & 0xfffffc1f) == 0xd63f081f:
+                                blraaz += 1
+            require(blraaz == 0, f'{check_o.name} emitted {blraaz} userspace blraaz instructions!')
+        print('PAC audit TurnipMetal kernel objects: 0 blraaz')
+
+        # Resolve IOSurface.kext symbols dynamically from the staged 26C5035r kernel collection
+        iosurf_syms = [
+            '__ZN13IOSurfaceRoot13lookupSurfaceEjP4task',
+            '__ZN13IOSurfaceRoot28copyPortNameForSurfaceInTaskEP4taskP9IOSurfacePj',
+            '__ZNK9IOSurface19getMemoryDescriptorEv',
+            '__ZNK9IOSurface14getAllocOffsetEv',
+            '__ZNK9IOSurface12getAllocSizeEv',
+            '__ZN9IOSurface25deviceCacheForAcceleratorEPvjj',
+            '__ZN20IOSurfaceDeviceCache14setControlFuncEPvPFvS0_PS_jyyE',
+            '__ZN20IOSurfaceDeviceCache10setCurrentEv',
+            '__ZN20IOSurfaceDeviceCache20processorDataUpdatedEb',
+            '__ZN20IOSurfaceSharedEvent15signalCompletedEy',
+        ]
+        kc_plan = json.loads((tree / 'scripts/data/ioaccelerator-base-abi-26C5035r.json').read_text())
+        kc_slide = int(kc_plan['collection_slide'], 16)
+        kc_candidates = []
+        for root_dir in (tree / '.cache', tree / 'build', tree.parent):
+            if root_dir.is_dir():
+                for p in root_dir.rglob('*'):
+                    if p.is_file() and p.stat().st_size > 20 * 1024 * 1024 and (
+                        'kernelcache' in p.name.lower() or 'kext' in p.name.lower() or 'collection' in p.name.lower() or '26c5035r' in p.name.lower()
+                    ):
+                        kc_candidates.append(p)
+        resolved = {}
+        for kc in kc_candidates:
+            out_nm = subprocess.run(['xcrun', 'llvm-nm', '-n', str(kc)], capture_output=True, text=True)
+            if out_nm.returncode != 0:
+                continue
+            hits = {}
+            for line in out_nm.stdout.splitlines():
+                parts = line.split()
+                if len(parts) == 3 and parts[2] in iosurf_syms:
+                    hits[parts[2]] = int(parts[0], 16)
+            if len(hits) == len(iosurf_syms):
+                resolved = hits
+                print(f'Resolved all {len(resolved)} IOSurface symbols from {kc.name}')
+                break
+        require(len(resolved) == len(iosurf_syms),
+                f'Could not resolve all IOSurface symbols (found {len(resolved)}/{len(iosurf_syms)}): missing={sorted(set(iosurf_syms)-set(resolved))}')
+        is_text, is_addrs = '.text\n.p2align 2\n', ''
+        for name, addr in sorted(resolved.items()):
+            is_addrs += f'.globl {name}.original\n.set {name}.original, {addr + kc_slide:#x}\n'
+            is_text += f'.globl {name}\n{name}:\n bti c\n b {name}.original\n'
+        (objs_dir / 'iosurface-bindings.S').write_text(is_text)
+        (objs_dir / 'iosurface-addresses.S').write_text(is_addrs)
+        assemble(objs_dir / 'iosurface-bindings.S', objs_dir / 'iosurface-bindings.o')
+        assemble(objs_dir / 'iosurface-addresses.S', objs_dir / 'iosurface-addresses.o')
+        objects += [objs_dir / 'iosurface-bindings.o', objs_dir / 'iosurface-addresses.o']
 
     # 4. Build staged AGXAccelerator against macOS 27.3 (26C5035r) IOGraphicsFamily IOAccelerator ABI
     plan_path = tree / 'scripts/data/ioaccelerator-base-abi-26C5035r.json'
@@ -343,7 +440,8 @@ def main():
     acc_src = adreno_dir / 'NativeAdrenoAccelerator.cpp'
     acc_obj = objs_dir / 'NativeAdrenoAccelerator.o'
     acc_late = objs_dir / 'NativeAdrenoAccelerator.late.o'
-    compile_cpp(acc_src, acc_obj)
+    acc_extra = ('-Dnative_adreno_new_user_client=iceland_gpu_new_user_client',) if (tm_dir and (tm_dir / 'kernel/GpuDevice.cpp').is_file()) else ()
+    compile_cpp(acc_src, acc_obj, acc_extra)
     raw = acc_obj.read_bytes()
     syms = object_symbols(raw)
     mangled = '13IOAccelerator'

@@ -113,15 +113,40 @@ def build_companion_apps(apps_root: Path, pagesize: str) -> list[str]:
     return hashes
 
 
+def build_turnipmetal_hashes(bundle_dir: Path) -> list[str]:
+    required = [
+        bundle_dir / "Contents/MacOS/TurnipMetal",
+        bundle_dir / "Contents/Resources/libAdrenoCompiler.dylib",
+    ]
+    hashes: list[str] = []
+    for exe in required:
+        if not exe.is_file():
+            raise SystemExit(f"TurnipMetal bundle missing {exe}")
+        subprocess.run(["codesign", "--verify", "--strict", str(exe)], check=True)
+        detail = subprocess.run(
+            ["codesign", "--display", "--verbose=4", str(exe)],
+            capture_output=True, text=True, check=True,
+        ).stderr
+        m = re.search(r"^CDHash=([0-9a-f]{40})$", detail, re.M)
+        if not m:
+            raise SystemExit(f"TurnipMetal binary {exe} has no CDHash")
+        hashes.append(m.group(1))
+        print(f"Verified TurnipMetal {exe.name} ({exe.stat().st_size} B) CDHash={m.group(1)}")
+    return hashes
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--request", type=Path, required=True)
+    parser.add_argument("--turnipmetal-bundle", type=Path, default=None)
     args = parser.parse_args()
 
     request = json.loads(args.request.read_text(encoding="utf-8"))
     tree = Path(request["tree"]).resolve()
     out = Path(request["output"]).resolve()
     pagesize = str(request.get("page_size") or os.environ.get("UNIXNU_PAGE_SIZE", "4096"))
+    tm_env = os.environ.get("ICELAND_TURNIPMETAL_BUNDLE", "").strip()
+    tm_bundle = args.turnipmetal_bundle or (Path(tm_env) if tm_env else None)
 
     # 1. Run upstream build-boot-runtime.py
     subprocess.run(
@@ -137,11 +162,11 @@ def main() -> None:
     if addon is None or not addon.is_file():
         raise SystemExit("build-boot-runtime.py produced no gpu_addon; cannot bundle companion apps")
 
-    # 2. Build companion apps, merge into NGPUADD2 under Applications/, append CDHashes to trustcache
+    # 2. Build companion apps, optionally add TurnipMetal.bundle under GPUBundles/, append CDHashes to trustcache
     with tempfile.TemporaryDirectory(prefix="iceland-apps-", dir=out) as td:
         apps_root = Path(td) / "Applications"
         apps_root.mkdir()
-        app_hashes = build_companion_apps(apps_root, pagesize)
+        extra_hashes = build_companion_apps(apps_root, pagesize)
 
         merged_addon = out / "iceland-complete-addon.bin"
         tmp_addon = Path(td) / "addon.bin"
@@ -149,14 +174,25 @@ def main() -> None:
             [sys.executable, str(tree / "scripts/addon-add-dir.py"), str(addon), str(tmp_addon), "Applications", str(apps_root)],
             check=True,
         )
-        tmp_addon.replace(merged_addon)
+
+        if tm_bundle is not None and tm_bundle.is_dir():
+            extra_hashes.extend(build_turnipmetal_hashes(tm_bundle))
+            tmp_addon2 = Path(td) / "addon-tm.bin"
+            subprocess.run(
+                [sys.executable, str(tree / "scripts/addon-add-dir.py"), str(tmp_addon), str(tmp_addon2), "GPUBundles/TurnipMetal.bundle", str(tm_bundle)],
+                check=True,
+            )
+            tmp_addon2.replace(merged_addon)
+            print(f"Merged GPUBundles/TurnipMetal.bundle from {tm_bundle} into NGPUADD2")
+        else:
+            tmp_addon.replace(merged_addon)
         generated["gpu_addon"] = str(merged_addon)
 
-        if trust is not None and trust.is_file() and app_hashes:
+        if trust is not None and trust.is_file() and extra_hashes:
             merged_trust = out / "iceland-complete-trust.bundle"
             tmp_trust = Path(td) / "trust.bundle"
             subprocess.run(
-                [sys.executable, str(tree / "scripts/trust-append-module.py"), str(trust), str(tmp_trust), *app_hashes],
+                [sys.executable, str(tree / "scripts/trust-append-module.py"), str(trust), str(tmp_trust), *extra_hashes],
                 check=True,
             )
             tmp_trust.replace(merged_trust)

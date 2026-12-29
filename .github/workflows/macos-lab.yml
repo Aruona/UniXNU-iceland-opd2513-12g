@@ -35,6 +35,14 @@ on:
         description: Build arm64e NativeAdrenoMetal.bundle for full Adreno 840 hardware acceleration
         type: boolean
         default: true
+      enable_turnip_metal:
+        description: Build & integrate TurnipMetal v1.1.0 (Metal 3/4 + OpenGL/OpenCL) for Adreno 840 (0x44050a31)
+        type: boolean
+        default: true
+      turnipmetal_ref:
+        description: yzddmr6/TurnipMetal commit or tag
+        type: string
+        default: 39d81f482b9b9487c342f113470ca6cd59a47a90
       soc_repo:
         description: SM8850 SoC feed repository (owner/name; must contain patches/xnu-12377/series)
         type: string
@@ -185,6 +193,25 @@ jobs:
           repository: ${{ inputs.nativemetal_repo }}
           ref: ${{ inputs.nativemetal_ref }}
           path: NativeMetal
+
+      - name: Check out & patch TurnipMetal v1.1.0 (Adreno 840 + VM16K)
+        if: inputs.enable_turnip_metal
+        uses: actions/checkout@v4
+        with:
+          repository: yzddmr6/TurnipMetal
+          ref: ${{ inputs.turnipmetal_ref }}
+          path: TurnipMetal
+
+      - name: Apply OPD2513 TurnipMetal patch series
+        if: inputs.enable_turnip_metal
+        run: |
+          set -euo pipefail
+          while IFS= read -r p; do
+            case "$p" in ""|\#*) continue ;; esac
+            echo "Applying TurnipMetal patch: $p"
+            patch --batch --forward --fuzz=0 -p1 -d TurnipMetal -i "device/patches/turnipmetal/$p"
+          done < device/patches/turnipmetal/series
+          echo "ICELAND_TURNIPMETAL_DIR=$PWD/TurnipMetal" >> "$GITHUB_ENV"
 
       - name: Check out SM8850 SoC feed
         uses: actions/checkout@v4
@@ -687,6 +714,34 @@ jobs:
             ~/unixnu-out/iceland/ath12k-wifi-macos27
             UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/.cache/xnu-work
             UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/xnu-inputs.json
+
+      - name: Restore TurnipMetal build cache
+        if: inputs.enable_turnip_metal
+        id: turnipmetal-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            turnipmetal-work
+            turnipmetal-inputs
+          key: turnipmetal-a840-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.turnipmetal_ref }}-${{ hashFiles('device/patches/turnipmetal/**', 'device/scripts/build-iceland-turnipmetal.py') }}
+          restore-keys: |
+            turnipmetal-a840-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.turnipmetal_ref }}-
+            turnipmetal-a840-v1-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Build TurnipMetal.bundle (Adreno 840, arm64e)
+        if: inputs.enable_turnip_metal
+        id: build-turnipmetal
+        run: |
+          set -euo pipefail
+          brew install llvm cmake meson ninja bison glslang ccache || true
+          python3 device/scripts/build-iceland-turnipmetal.py \
+            --turnipmetal "$PWD/TurnipMetal" \
+            --work "$PWD/turnipmetal-work" \
+            --inputs "$PWD/turnipmetal-inputs" \
+            --pagesize 4096
+          test -f "$PWD/turnipmetal-work/TurnipMetal.bundle/Contents/MacOS/TurnipMetal"
+          test -f "$PWD/turnipmetal-work/TurnipMetal.bundle/Contents/Resources/libAdrenoCompiler.dylib"
+          echo "ICELAND_TURNIPMETAL_BUNDLE=$PWD/turnipmetal-work/TurnipMetal.bundle" >> "$GITHUB_ENV"
 
       - name: Build Ath12kWifi kernel objects
         run: |

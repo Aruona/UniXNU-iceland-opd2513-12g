@@ -209,7 +209,7 @@ jobs:
           while IFS= read -r p; do
             case "$p" in ""|\#*) continue ;; esac
             echo "Applying TurnipMetal patch: $p"
-            patch --batch --forward --fuzz=0 -p1 -d TurnipMetal -i "device/patches/turnipmetal/$p"
+            patch --batch --forward --fuzz=0 -p1 -d TurnipMetal -i "$PWD/device/patches/turnipmetal/$p"
           done < device/patches/turnipmetal/series
           echo "ICELAND_TURNIPMETAL_DIR=$PWD/TurnipMetal" >> "$GITHUB_ENV"
 

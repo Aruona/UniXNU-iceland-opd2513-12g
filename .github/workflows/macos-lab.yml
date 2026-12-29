@@ -479,13 +479,16 @@ jobs:
             curl -fsSL --retry 5 "https://micro.mamba.pm/api/micromamba/osx-64/latest" | tar -xj -C "$TOOLS_ROOT/tmp" bin/micromamba
             "$TOOLS_ROOT/tmp/bin/micromamba" create -y -p "$CONDA_ENV" -c conda-forge --override-channels \
               clang=22.1.8 lld=22.1.8 llvm-tools=22.1.8 cmake ninja bison m4 pkg-config openssl zstd glslang dtc
-            for t in cmake ninja bison m4 pkg-config zstd glslang glslangValidator dtc fdtdump fdtget fdtput \
+            for t in cmake ninja m4 pkg-config zstd glslang glslangValidator dtc fdtdump fdtget fdtput \
                      llvm-objcopy llvm-ar llvm-lib llvm-rc llvm-nm llvm-strip llvm-readobj llvm-symbolizer \
                      lld lld-link ld.lld wasm-ld; do
               if [ -x "$CONDA_ENV/bin/$t" ]; then
                 ln -sf "$CONDA_ENV/bin/$t" "$TOOLS_BIN/$t"
               fi
             done
+            # Wrap conda bison so BISON_PKGDATADIR/M4 never leak into Apple's Xcode /usr/bin/bison during XNU builds.
+            printf '#!/bin/sh\nBISON_PKGDATADIR="%s/share/bison" M4="%s/bin/m4" exec "%s/bin/bison" "$@"\n' "$CONDA_ENV" "$CONDA_ENV" "$CONDA_ENV" > "$TOOLS_BIN/bison"
+            chmod 755 "$TOOLS_BIN/bison"
             ln -sf "$CONDA_ENV/bin/pkg-config" "$TOOLS_BIN/pkgconf"
             if [ ! -x "$TOOLS_BIN/glslangValidator" ] && [ -x "$TOOLS_BIN/glslang" ]; then
               ln -sf "$TOOLS_BIN/glslang" "$TOOLS_BIN/glslangValidator"
@@ -512,8 +515,6 @@ jobs:
               echo "$TOOLS_BIN"
             } >> "$GITHUB_PATH"
             {
-              echo "BISON_PKGDATADIR=$CONDA_ENV/share/bison"
-              echo "M4=$CONDA_ENV/bin/m4"
               echo "PKG_CONFIG_PATH=$CONDA_ENV/lib/pkgconfig"
               echo "OPENSSL_ROOT_DIR=$CONDA_ENV"
             } >> "$GITHUB_ENV"
@@ -526,7 +527,7 @@ jobs:
             for t in lld lld-link ld.lld wasm-ld; do
               [ -x "$CONDA_ENV/bin/$t" ] && sudo ln -sf "$CONDA_ENV/bin/$t" "/usr/local/opt/lld/bin/$t"
             done
-            sudo ln -sf "$CONDA_ENV/bin/bison" /usr/local/opt/bison/bin/bison
+            sudo ln -sf "$TOOLS_BIN/bison" /usr/local/opt/bison/bin/bison
             if [ ! -e /usr/local/opt/openssl@3 ]; then
               sudo ln -sfn "$CONDA_ENV" /usr/local/opt/openssl@3
             fi

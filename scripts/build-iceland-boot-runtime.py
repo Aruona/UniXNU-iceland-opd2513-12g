@@ -67,10 +67,14 @@ def build_companion_apps(apps_root: Path, pagesize: str) -> list[str]:
         macos_dir.mkdir(parents=True)
         res_dir.mkdir(parents=True)
 
-        shutil.copy2(src / "Info.plist", app_dir / "Contents/Info.plist")
+        plist_dst = app_dir / "Contents/Info.plist"
+        shutil.copy2(src / "Info.plist", plist_dst)
+        plist_dst.chmod(0o644)
         icon = src / "AppIcon.icns"
         if icon.is_file():
-            shutil.copy2(icon, res_dir / "AppIcon.icns")
+            icon_dst = res_dir / "AppIcon.icns"
+            shutil.copy2(icon, icon_dst)
+            icon_dst.chmod(0o644)
 
         exe = macos_dir / bin_name
         subprocess.run(

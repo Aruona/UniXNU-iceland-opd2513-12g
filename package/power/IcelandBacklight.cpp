@@ -87,19 +87,72 @@ constexpr uint32_t kMaxLevel        = 3542u; // Stock manual ceiling (12-bit KTZ
 constexpr uint32_t kMinLitLevel     = 80u;   // Dim-readable slider floor (bar 0 never goes pitch black)
 constexpr uint32_t kDefaultLevel    = 1417u;
 constexpr uint32_t kMinNits         = 2u;
-constexpr uint32_t kMidNits         = 140u;
-constexpr uint32_t kMaxNits         = 600u;
+constexpr uint32_t kMidNits         = 404u;  // Matches kMacMarketingTable[12] (DBV 2676)
+constexpr uint32_t kMaxNits         = 717u;  // Matches kMacMarketingTable[16] (DBV 3542)
+constexpr uint32_t kMinMilliNits    = 2210u; // Factory OPD2513 DBV 80 = 2.2105 nits
+constexpr uint32_t kMaxMilliNits    = 716881u; // Factory OPD2513 DBV 3542 = 716.881 nits
 constexpr uint32_t kStepMs          = 16u;
 
-// 17-entry geometric marketing table (2..600 nits, 16.16 fixed-point: 2 * 300^(i/16))
-// matching macOS 27 CoreBrightness / Control Center 16-bar slider (UniXNU-sheng PR #244).
-static const int32_t kMacMarketingTable[17] = {
-    0x00020000, 0x0002dd95, 0x00041957, 0x0005df1f,
-    0x0008740a, 0x000c1e16, 0x00116750, 0x0018f782,
-    0x0023d70a, 0x00336f97, 0x0049d350, 0x006a147b,
-    0x00985b1c, 0x00da9ba5, 0x0139aa3b, 0x01c2838c,
-    0x02580000,
+// Factory OPD2513 KTZ8869 (reg 0x02=0xb3 Gamma ~2.1 dimming) DBV <-> milliNits curve
+// sampled from stock panel photometric calibration (DBV 80..3542, max error <5% at knee).
+struct BacklightKnot {
+    uint16_t dbv;
+    uint32_t mnits;
 };
+static const BacklightKnot kBacklightCurve[23] = {
+    {  80u,   2210u}, { 150u,   2731u}, { 220u,   3200u}, { 296u,   3788u},
+    { 360u,   4740u}, { 420u,   6694u}, { 513u,  10367u}, { 620u,  15907u},
+    { 729u,  23303u}, { 840u,  32130u}, { 946u,  41749u}, {1162u,  66330u},
+    {1378u,  96678u}, {1595u, 132824u}, {1811u, 175631u}, {2027u, 223943u},
+    {2244u, 278764u}, {2460u, 338786u}, {2676u, 404249u}, {2893u, 476120u},
+    {3109u, 551732u}, {3326u, 631480u}, {3542u, 716881u},
+};
+
+// 17-entry marketing table aligned 1:1 with linear DBV 80..3542 on OPD2513's KTZ8869
+// Gamma ~2.1 curve (signed 16.16 nits, modeled on UniXNU-sheng PR #244):
+//   Bar  0 (  0%): DBV   80 =   2.21 nits (dim-readable, never pitch black)
+//   Bar  4 ( 25%): DBV  946 =  41.75 nits
+//   Bar  8 ( 50%): DBV 1811 = 175.63 nits
+//   Bar 12 ( 75%): DBV 2676 = 404.25 nits
+//   Bar 16 (100%): DBV 3542 = 716.88 nits
+static const int32_t kMacMarketingTable[17] = {
+    0x000235e3, 0x0003c9c1, 0x000a5e01, 0x00174da5,
+    0x0029bfab, 0x00425481, 0x0060ad98, 0x0084d2e5,
+    0x00afa190, 0x00dff183, 0x0116c37b, 0x0152c931,
+    0x01943fd9, 0x01dc1ec5, 0x0227bb71, 0x02777afb,
+    0x02cce189,
+};
+
+uint32_t milliNitsForLevel(uint32_t dbv) {
+    if (dbv == 0u) return 0u;
+    if (dbv <= kBacklightCurve[0].dbv) return kBacklightCurve[0].mnits;
+    constexpr size_t kLast = sizeof(kBacklightCurve) / sizeof(kBacklightCurve[0]) - 1u;
+    if (dbv >= kBacklightCurve[kLast].dbv) return kBacklightCurve[kLast].mnits;
+    for (size_t i = 0; i < kLast; ++i) {
+        const uint32_t d0 = kBacklightCurve[i].dbv, m0 = kBacklightCurve[i].mnits;
+        const uint32_t d1 = kBacklightCurve[i + 1u].dbv, m1 = kBacklightCurve[i + 1u].mnits;
+        if (dbv <= d1) {
+            return m0 + (uint32_t)(((uint64_t)(dbv - d0) * (m1 - m0) + (d1 - d0) / 2u) / (d1 - d0));
+        }
+    }
+    return kBacklightCurve[kLast].mnits;
+}
+
+uint32_t levelForNits(int32_t fixed) {
+    if (fixed <= 0) return 0u;
+    const uint64_t targetMilli = ((uint64_t)(uint32_t)fixed * 1000ULL + (1ULL << 15)) >> 16;
+    constexpr size_t kLast = sizeof(kBacklightCurve) / sizeof(kBacklightCurve[0]) - 1u;
+    if (targetMilli <= kBacklightCurve[0].mnits) return kBacklightCurve[0].dbv;
+    if (targetMilli >= kBacklightCurve[kLast].mnits) return kBacklightCurve[kLast].dbv;
+    for (size_t i = 0; i < kLast; ++i) {
+        const uint32_t d0 = kBacklightCurve[i].dbv, m0 = kBacklightCurve[i].mnits;
+        const uint32_t d1 = kBacklightCurve[i + 1u].dbv, m1 = kBacklightCurve[i + 1u].mnits;
+        if (targetMilli <= m1) {
+            return d0 + (uint32_t)(((targetMilli - m0) * (d1 - d0) + (m1 - m0) / 2u) / (m1 - m0));
+        }
+    }
+    return kBacklightCurve[kLast].dbv;
+}
 
 struct I2cBus {
     const char *name;
@@ -425,9 +478,9 @@ class IcelandBacklight : public IOService {
         OSNumber *nMin = OSNumber::withNumber(0ULL, 32);
         OSNumber *nMax = OSNumber::withNumber(kMaxLevel, 32);
         OSNumber *nCur = OSNumber::withNumber(val, 32);
-        OSNumber *mMin = OSNumber::withNumber(kMinNits * 1000ULL, 32);
-        OSNumber *mMax = OSNumber::withNumber(kMaxNits * 1000ULL, 32);
-        OSNumber *mCur = OSNumber::withNumber((uint64_t)val * kMaxNits * 1000ULL / kMaxLevel, 32);
+        OSNumber *mMin = OSNumber::withNumber(kMinMilliNits, 32);
+        OSNumber *mMax = OSNumber::withNumber(kMaxMilliNits, 32);
+        OSNumber *mCur = OSNumber::withNumber(milliNitsForLevel(val), 32);
         if (brt && mn && params && nMin && nMax && nCur && mMin && mMax && mCur) {
             brt->setObject("min", nMin); brt->setObject("max", nMax); brt->setObject("value", nCur);
             mn->setObject("min", mMin); mn->setObject("max", mMax); mn->setObject("value", mCur);
@@ -712,25 +765,10 @@ public:
         }
         uint32_t goal = __atomic_load_n(&gCurrentLevel, __ATOMIC_ACQUIRE);
         uint32_t ms = 0;
+        int32_t reqNits = -1;
         if (OSNumber *nits = OSDynamicCast(OSNumber, dict->getObject("brightness-nits"))) {
-            int32_t fixed = (int32_t)nits->unsigned32BitValue();
-            if (fixed <= 0) {
-                goal = 0;
-            } else {
-                const uint64_t minFixed = (uint64_t)(uint32_t)kMacMarketingTable[0];
-                const uint64_t maxFixed = (uint64_t)(uint32_t)kMacMarketingTable[16];
-                uint64_t f = (uint64_t)(uint32_t)fixed;
-                if (f <= minFixed) {
-                    goal = kMinLitLevel;
-                } else if (f >= maxFixed) {
-                    goal = kMaxLevel;
-                } else {
-                    const uint64_t spanFixed = maxFixed - minFixed;
-                    const uint64_t spanLvl = kMaxLevel - kMinLitLevel;
-                    uint64_t sc = kMinLitLevel + ((f - minFixed) * spanLvl + spanFixed / 2ULL) / spanFixed;
-                    goal = sc < kMinLitLevel ? kMinLitLevel : (sc > kMaxLevel ? kMaxLevel : (uint32_t)sc);
-                }
-            }
+            reqNits = (int32_t)nits->unsigned32BitValue();
+            goal = levelForNits(reqNits);
         } else if (OSNumber *brt = OSDynamicCast(OSNumber, dict->getObject("brightness"))) {
             int32_t v = (int32_t)brt->unsigned32BitValue();
             goal = v < 0 ? 0u : ((uint32_t)v > kMaxLevel ? kMaxLevel : (uint32_t)v);
@@ -745,8 +783,8 @@ public:
         if (setCount <= 16u || (setCount % 50u) == 0u) {
             char who[20] = "";
             proc_selfname(who, sizeof(who));
-            iceland_power_log("[backlight] set #%u (%s) goal=%u ms=%u (writes=%u errs=%u)\n",
-                              setCount, who[0] ? who : "?", goal, ms, gWriteCount, gWriteErrors);
+            iceland_power_log("[backlight] set #%u (%s) nits=0x%x goal=%u ms=%u (writes=%u errs=%u)\n",
+                              setCount, who[0] ? who : "?", (uint32_t)reqNits, goal, ms, gWriteCount, gWriteErrors);
         }
         __atomic_store_n(&gRequest, (1ULL << 63) | ((uint64_t)goal << 16) | ms, __ATOMIC_RELEASE);
         reqTimer->setTimeoutUS(1);

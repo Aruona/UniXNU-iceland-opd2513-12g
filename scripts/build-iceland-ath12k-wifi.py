@@ -80,9 +80,8 @@ def apply_wcn7860_patches(module: Path) -> list[dict]:
     s = dprx.read_text(encoding="utf-8")
     old_restore = "\t\treturn ath12k_dp_rxdma_ring_sel_config_wcn7850(ab);"
     new_restore = "\t\treturn ab->hw_params->hw_ops->rxdma_ring_sel_config(ab);"
-    if old_restore in s:
-        assert s.count(old_restore) == 1, "unexpected multiple rxdma_ring_sel_config_wcn7850 returns"
-        s = s.replace(old_restore, new_restore, 1)
+    assert s.count(old_restore) == 1, f"expected 1 rxdma_ring_sel_config_wcn7850 return in wifi7/dp_rx.c, got {s.count(old_restore)}"
+    s = s.replace(old_restore, new_restore, 1)
     old_offs = (
         "\ttlv_filter.rx_header_offset = offsetof(struct hal_rx_desc_wcn7850, pkt_hdr_tlv);\n"
         "\ttlv_filter.rx_mpdu_start_offset =\n"
@@ -106,9 +105,8 @@ def apply_wcn7860_patches(module: Path) -> list[dict]:
         "\t\t\tath12k_hal_rx_desc_get_msdu_end_offset_wcn7850();\n"
         "\t}"
     )
-    if old_offs in s:
-        s = s.replace(old_offs, new_offs, 1)
-    assert "hal_rx_desc_qcc2072" in s, "WCN7860 QCC2072 RX descriptor layout patch missed in wifi7/dp_rx.c"
+    assert s.count(old_offs) == 1, f"expected 1 WCN7850 AWDL RX offset block in wifi7/dp_rx.c, got {s.count(old_offs)}"
+    s = s.replace(old_offs, new_offs, 1)
     dprx.write_text(s, encoding="utf-8")
 
     # Add diagnostic ath12k_info on QDSS download success so boot logs verify QDSS QMI 0x44
@@ -135,8 +133,8 @@ def apply_wcn7860_patches(module: Path) -> list[dict]:
     qs = qs.replace(old_qdss, new_qdss, 1)
     old_hc_dbg = '\tath12k_dbg(ab, ATH12K_DBG_QMI, "host capability: host memory on demand %u\\n",'
     new_hc_dbg = '\tath12k_info(ab, "qmi host capability: on_demand=%u mlo=%u\\n", req.nw_on_demand_mem, ab->ag->mlo_capable);\n\tath12k_dbg(ab, ATH12K_DBG_QMI, "host capability: host memory on demand %u\\n",'
-    if old_hc_dbg in qs:
-        qs = qs.replace(old_hc_dbg, new_hc_dbg, 1)
+    assert old_hc_dbg in qs, "host capability dbg anchor missing in qmi.c"
+    qs = qs.replace(old_hc_dbg, new_hc_dbg, 1)
     qmi_c.write_text(qs, encoding="utf-8")
 
     # Sanity-verify WCN7860 0x110e is present in generated tree

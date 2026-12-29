@@ -393,7 +393,7 @@ jobs:
           CACHE_CORE_REF: ${{ inputs.core_ref }}
           CACHE_NM_REF: ${{ inputs.nativemetal_ref }}
           CACHE_NM_ENABLED: ${{ inputs.enable_native_metal }}
-          CACHE_CFG_HASH: ${{ hashFiles('device/board.toml', 'device/.github/workflows/macos-lab.yml') }}
+          CACHE_CFG_HASH: ${{ hashFiles('device/board.toml', 'device/.github/workflows/macos-lab.yml', 'device/patches/ath12k/**', 'device/scripts/build-iceland-*.py', 'device/scripts/stage-iceland-firmware.py') }}
           CACHE_RUNNER_OS: ${{ runner.os }}
           CACHE_RUNNER_LABEL: ${{ inputs.runner }}
         run: |

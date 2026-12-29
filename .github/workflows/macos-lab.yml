@@ -207,19 +207,23 @@ jobs:
           "$XCODE_DEV/usr/bin/xcodebuild" -version || true
           xcrun --sdk macosx --show-sdk-version || true
           if [ "${{ runner.arch }}" = "X64" ]; then
-            echo "=== X64 disk check before cleanup ==="
+            echo "=== X64 disk check ==="
             df -h /
-            SELECTED_APP="${XCODE_DEV%/Contents/Developer}"
-            sudo rm -rf /Library/Developer/CoreSimulator /Library/Developer/Xcode/DerivedData || true
-            for d in /Applications/Xcode*.app; do
-              [ -e "$d" ] || continue
-              if [ "$d" != "$SELECTED_APP" ] && [ "$d" != "/Applications/Xcode.app" ]; then
-                echo "Removing unused $d"
-                sudo rm -rf "$d" || true
-              fi
-            done
-            echo "=== X64 disk check after cleanup ==="
-            df -h /
+            FREE_KB=$(df -Pk / | awk 'NR==2 {print $4}')
+            if [ "${FREE_KB:-0}" -lt 52428800 ]; then
+              SELECTED_APP="${XCODE_DEV%/Contents/Developer}"
+              sudo rm -rf /Library/Developer/CoreSimulator /Library/Developer/Xcode/DerivedData || true
+              for d in /Applications/Xcode*.app; do
+                [ -e "$d" ] || continue
+                if [ "$d" != "$SELECTED_APP" ] && [ "$d" != "/Applications/Xcode.app" ]; then
+                  echo "Removing unused $d"
+                  sudo rm -rf "$d" || true
+                fi
+              done
+              df -h /
+            else
+              echo "Sufficient free disk (${FREE_KB} KiB); skipping Xcode deletion"
+            fi
           fi
 
       - name: Drop clang warning flags removed in Xcode 26.6

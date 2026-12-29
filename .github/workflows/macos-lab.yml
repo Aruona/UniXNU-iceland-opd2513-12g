@@ -76,7 +76,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: iceland-12g-macos-lab-${{ github.ref }}-${{ inputs.root_storage }}
+  group: iceland-12g-macos-lab-${{ github.ref }}-${{ inputs.runner }}-${{ inputs.root_storage }}
   cancel-in-progress: false
 
 jobs:
@@ -466,28 +466,83 @@ jobs:
 
       - name: Install build tools
         run: |
-          BREW_PREFIX="$(brew --prefix)"
-          echo "BREW_PREFIX=$BREW_PREFIX"
-          brew install dtc llvm lld llvm@22 lld@22 cmake mtools ninja bison pkgconf rustup unifdef openssl@3 zstd glslang blacktop/tap/ipsw
-          {
-            echo "$HOME/.cargo/bin"
-            echo "$BREW_PREFIX/opt/bison/bin"
-          } >> "$GITHUB_PATH"
-          BREW_PREFIX="$BREW_PREFIX" python3 - <<'PYTHON'
-          import os
-          from pathlib import Path
-          brew_prefix = Path(os.environ['BREW_PREFIX'])
-          toolchain = Path('uefi-toolchain').resolve()
-          toolchain.mkdir(exist_ok=True)
-          for name in ('clang', 'llvm-lib', 'llvm-rc', 'lld-link'):
-              package = 'lld@22' if name == 'lld-link' else 'llvm@22'
-              dst = toolchain / name
-              dst.unlink(missing_ok=True)
-              dst.symlink_to(brew_prefix / 'opt' / package / 'bin' / name)
-          with Path(os.environ['GITHUB_ENV']).open('a') as output:
-              output.write('CLANG_BIN=' + str(toolchain) + '/\n')
-          PYTHON
-          rustup toolchain install 1.98.0 --profile minimal --component rust-src
+          if [ "${{ runner.arch }}" = "X64" ]; then
+            echo "X64 detected: using prebuilt conda-forge osx-64 binaries (Homebrew dropped Intel bottles)"
+            TOOLS_ROOT="$HOME/x64-tools"
+            TOOLS_BIN="$TOOLS_ROOT/bin"
+            CONDA_ENV="$TOOLS_ROOT/conda"
+            mkdir -p "$TOOLS_BIN" "$TOOLS_ROOT/tmp"
+            curl -fsSL --retry 5 "https://micro.mamba.pm/api/micromamba/osx-64/latest" | tar -xj -C "$TOOLS_ROOT/tmp" bin/micromamba
+            "$TOOLS_ROOT/tmp/bin/micromamba" create -y -p "$CONDA_ENV" -c conda-forge --override-channels \
+              clang=22.1.8 lld=22.1.8 llvm-tools=22.1.8 cmake ninja bison m4 pkg-config openssl zstd glslang dtc
+            for t in cmake ninja bison m4 pkg-config zstd glslang glslangValidator dtc fdtdump fdtget fdtput \
+                     llvm-objcopy llvm-ar llvm-lib llvm-rc llvm-nm llvm-strip llvm-readobj llvm-symbolizer \
+                     lld lld-link ld.lld wasm-ld; do
+              if [ -x "$CONDA_ENV/bin/$t" ]; then
+                ln -sf "$CONDA_ENV/bin/$t" "$TOOLS_BIN/$t"
+              fi
+            done
+            ln -sf "$CONDA_ENV/bin/pkg-config" "$TOOLS_BIN/pkgconf"
+            if [ ! -x "$TOOLS_BIN/glslangValidator" ] && [ -x "$TOOLS_BIN/glslang" ]; then
+              ln -sf "$TOOLS_BIN/glslang" "$TOOLS_BIN/glslangValidator"
+            fi
+            # Build tiny C utilities (mtools, unifdef) with Apple clang from Xcode
+            curl -fsSL --retry 5 "https://ftpmirror.gnu.org/gnu/mtools/mtools-4.0.48.tar.gz" -o "$TOOLS_ROOT/tmp/mtools.tgz"
+            tar -xzf "$TOOLS_ROOT/tmp/mtools.tgz" -C "$TOOLS_ROOT/tmp"
+            (cd "$TOOLS_ROOT/tmp/mtools-4.0.48" && ./configure --prefix="$TOOLS_ROOT/mtools" CFLAGS="-O2 -Wno-error" >/dev/null && make -j4 >/dev/null && make install >/dev/null)
+            for f in "$TOOLS_ROOT/mtools/bin/"*; do
+              [ -x "$f" ] && ln -sf "$f" "$TOOLS_BIN/$(basename "$f")"
+            done
+            curl -fsSL --retry 5 "https://dotat.at/prog/unifdef/unifdef-2.12.tar.gz" -o "$TOOLS_ROOT/tmp/unifdef.tgz"
+            tar -xzf "$TOOLS_ROOT/tmp/unifdef.tgz" -C "$TOOLS_ROOT/tmp"
+            (cd "$TOOLS_ROOT/tmp/unifdef-2.12" && make -j4 CC=cc CFLAGS="-O2 -Wno-error" >/dev/null && install -m 755 unifdef "$TOOLS_BIN/unifdef")
+            # Official prebuilt ipsw x86_64 binary
+            curl -fsSL --retry 5 "https://github.com/blacktop/ipsw/releases/download/v3.1.764/ipsw_3.1.764_macOS_x86_64.tar.gz" -o "$TOOLS_ROOT/tmp/ipsw.tgz"
+            tar -xzf "$TOOLS_ROOT/tmp/ipsw.tgz" -C "$TOOLS_ROOT/tmp" ipsw
+            install -m 755 "$TOOLS_ROOT/tmp/ipsw" "$TOOLS_BIN/ipsw"
+            # Official rustup installer
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal
+            export PATH="$HOME/.cargo/bin:$TOOLS_BIN:$PATH"
+            {
+              echo "$HOME/.cargo/bin"
+              echo "$TOOLS_BIN"
+            } >> "$GITHUB_PATH"
+            {
+              echo "BISON_PKGDATADIR=$CONDA_ENV/share/bison"
+              echo "M4=$CONDA_ENV/bin/m4"
+              echo "PKG_CONFIG_PATH=$CONDA_ENV/lib/pkgconfig"
+              echo "OPENSSL_ROOT_DIR=$CONDA_ENV"
+            } >> "$GITHUB_ENV"
+            rm -rf "$TOOLS_ROOT/tmp"
+            toolchain="$(pwd)/uefi-toolchain"
+            mkdir -p "$toolchain"
+            for name in clang llvm-lib llvm-rc lld-link; do
+              test -x "$CONDA_ENV/bin/$name" || { echo "Missing $CONDA_ENV/bin/$name" >&2; exit 1; }
+              ln -sf "$CONDA_ENV/bin/$name" "$toolchain/$name"
+            done
+            echo "CLANG_BIN=$toolchain/" >> "$GITHUB_ENV"
+            "$TOOLS_BIN/llvm-objcopy" --version | head -n 2
+            "$CONDA_ENV/bin/clang" --version | head -n 2
+            "$TOOLS_BIN/ipsw" version || true
+            rustup toolchain install 1.98.0 --profile minimal --component rust-src
+          else
+            BREW_PREFIX="$(brew --prefix)"
+            echo "BREW_PREFIX=$BREW_PREFIX"
+            brew install dtc llvm lld llvm@22 lld@22 cmake mtools ninja bison pkgconf rustup unifdef openssl@3 zstd glslang blacktop/tap/ipsw
+            {
+              echo "$HOME/.cargo/bin"
+              echo "$BREW_PREFIX/opt/bison/bin"
+            } >> "$GITHUB_PATH"
+            toolchain="$(pwd)/uefi-toolchain"
+            mkdir -p "$toolchain"
+            for name in clang llvm-lib llvm-rc lld-link; do
+              pkg="llvm@22"
+              [ "$name" = "lld-link" ] && pkg="lld@22"
+              ln -sf "$BREW_PREFIX/opt/$pkg/bin/$name" "$toolchain/$name"
+            done
+            echo "CLANG_BIN=$toolchain/" >> "$GITHUB_ENV"
+            rustup toolchain install 1.98.0 --profile minimal --component rust-src
+          fi
 
       - name: Configure NativeMetal GPU mode
         run: |

@@ -87,6 +87,35 @@ void native_aks_call(uint32_t selector, int32_t result) {
     if (selector < 96) { aks_count[selector] = aks_count[selector] + 1; aks_rc[selector] = result; }
     aks_publish();
 }
+// Matches UniXNU-sheng/package/KeyStoreProbe.cpp defaults for macOS (overrideable via boot-args).
+int native_aks_per_user_not_found(void) {
+    static int cached = -2;
+    if (cached == -2) {
+        int mode = 1;
+        unsigned value = 0;
+        if (PE_parse_boot_argn("aks-user-notfound", &value, sizeof(value)))
+            mode = (value != 0) ? 1 : 0;
+        cached = mode;
+    }
+    return cached;
+}
+int native_aks_soft_screen_lock(void) {
+    static int cached = -2;
+    if (cached == -2) {
+        int mode = 1;
+        unsigned value = 0;
+        if (PE_parse_boot_argn("aks-screen-lock", &value, sizeof(value)))
+            mode = (value != 0) ? 1 : 0;
+        cached = mode;
+    }
+    return cached;
+}
+void native_aks_call_detail(uint32_t selector, uint32_t scalar_in_count, uint64_t scalar_in0, int32_t result) {
+    (void)selector;
+    (void)scalar_in_count;
+    (void)scalar_in0;
+    (void)result;
+}
 static void native_keyevents_probe(void) {
     unsigned enabled = 0, original = 0;
     if (!PE_parse_boot_argn("offline-key-events", &enabled, sizeof(enabled)) || enabled != 1 ||

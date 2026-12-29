@@ -116,6 +116,16 @@ void native_aks_call_detail(uint32_t selector, uint32_t scalar_in_count, uint64_
     (void)scalar_in0;
     (void)result;
 }
+// Concrete definitions for weak_import symbols referenced by ArmCpu@3c8744fc and Adreno740@9bf91609.
+// Kept in a separate translation unit so ArmCpu.cpp retains weak_import and avoids -Werror pointer checks.
+boolean_t (*arm64_platform_idle_enter_hook)(void *cpu_id, boolean_t no_local_timer,
+                                            boolean_t (*migrate_local_timers)(void)) = nullptr;
+void (*arm64_platform_idle_resume_hook)(void *cpu_id) = nullptr;
+volatile uint32_t native_legacy_panel_off = 0;
+volatile uint32_t native_external_display_active = 0;
+volatile uint32_t sheng_system_sleeping = 0;
+bool sheng_sched_has_active_gpu_render(void) { return false; }
+void sheng_sched_note_gpu_client_thread(void) {}
 static void native_keyevents_probe(void) {
     unsigned enabled = 0, original = 0;
     if (!PE_parse_boot_argn("offline-key-events", &enabled, sizeof(enabled)) || enabled != 1 ||

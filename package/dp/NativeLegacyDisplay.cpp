@@ -54,6 +54,31 @@ extern "C" bool native_legacy_prepare_scanout(void);
 extern "C" void native_legacy_transfer_observed(IOReturn,const void *,uint64_t);
 extern "C" void native_legacy_copy_timing_observed(uint64_t ticks,uint64_t bytes);
 extern "C" void native_legacy_retirement_observed(IOService *);
+extern "C" void opd2513_log_putc(char c) __attribute__((weak_import));
+static void logDirectFlipSample(unsigned idx, int slot, uint32_t iova, uint32_t w, uint32_t h,
+                                uint64_t stride, uint32_t fmt, bool ubwc, IOMemoryDescriptor *mem) {
+    if (!&opd2513_log_putc) return;
+    unsigned nz = 0;
+    uint32_t mid = 0;
+    if (mem && w >= 4 && h >= 4 && stride >= (uint64_t)w * 4) {
+        for (uint32_t r = 0; r < 4; ++r) {
+            const uint32_t y = ((2 * r + 1) * h) / 8;
+            for (uint32_t c = 0; c < 4; ++c) {
+                const uint32_t x = ((2 * c + 1) * w) / 8;
+                uint32_t px = 0;
+                const uint64_t off = (uint64_t)y * stride + (uint64_t)x * 4;
+                if (mem->readBytes(off, &px, 4) == 4 && (px & 0x00ffffffu) != 0) ++nz;
+            }
+        }
+        const uint64_t midOff = (uint64_t)(h / 2) * stride + (uint64_t)(w / 2) * 4;
+        (void)mem->readBytes(midOff, &mid, 4);
+    }
+    char line[160];
+    snprintf(line, sizeof line,
+             "[fb-flip] #%u slot=%d iova=0x%x %ux%u stride=%llu fmt=0x%x ubwc=%u nz=%u/16 mid=0x%08x\n",
+             idx, slot, iova, w, h, (unsigned long long)stride, fmt, ubwc ? 1u : 0u, nz, mid);
+    for (const char *p = line; *p; ++p) opd2513_log_putc(*p);
+}
 // GPU hand-off (boot-arg fb-gpu=1): the frame is offered to the privileged GPU client instead of being copied; the swap retires when the
 // client reports the GPU copy done (native_legacy_gpu_complete). A refused offer or a failed copy uses the CPU copy below and is counted.
 // format: NGP_BGRX8888, or for a half-float surface NGP_RGBA16F_LINEAR / NGP_RGBA16F_ENCODED (the client converts it on the GPU).
@@ -1447,6 +1472,11 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         pendingE1=stagedE1;
         clearStaged();
         native_legacy_swap_stage(1);
+        if (native_legacy_direct[0] < 4) {
+            uint32_t dw = 0, dh = 0; getDisplayDimensions(&dw, &dh);
+            logDirectFlipSample(native_legacy_direct[0], slot, directSlots[slot].iova, dw, dh, stride, 0u,
+                                directSlots[slot].isUbwc, directSlots[slot].memory);
+        }
         flip(directSlots[slot].iova,stride,directSlots[slot].isUbwc);directBoot=false;
         native_legacy_direct[0]=native_legacy_direct[0]+1;countFormat(5);
         if(phase1) {
@@ -2393,6 +2423,10 @@ public:
                 }
                 noteScanTaken(request,directSlots[slot].memory);
                 native_legacy_swap_stage(1);
+                if (native_legacy_direct[0] < 4) {
+                    logDirectFlipSample(native_legacy_direct[0], slot, directSlots[slot].iova, width, height, sourceStride,
+                                        format, directSlots[slot].isUbwc, directSlots[slot].memory);
+                }
                 flip(directSlots[slot].iova,uint32_t(sourceStride),directSlots[slot].isUbwc);directBoot=false;
                 native_legacy_direct[0]=native_legacy_direct[0]+1;countFormat(5);
                 if(phase1) {

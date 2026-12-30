@@ -35,3 +35,144 @@
 +    }
      return kIOReturnSuccess;
  }
+--- a/kernel/GpuUserClient.cpp
++++ b/kernel/GpuUserClient.cpp
+@@ -10,6 +10,9 @@
+ 
+ extern "C" {
+ void proc_name(int pid,char *,int);
++#ifndef GPU_HOST_TEST
++void opd2513_log_putc(char c);
++#endif
+ int proc_selfpid(void);
+ proc_t current_proc(void);
+ int csproc_get_platform_binary(proc_t);
+@@ -23,6 +26,14 @@
+ uint64_t surfaceBytes(const OSObject *) __asm("__ZNK9IOSurface12getAllocSizeEv");
+ 
+ namespace {
++static void tmKlog(const char *s) {
++#ifndef GPU_HOST_TEST
++    if (!s) return;
++    while (*s) opd2513_log_putc(*s++);
++#else
++    (void)s;
++#endif
++}
+ GpuDevice *gDevice;
+ IOService *gSurfaceRoot;
+ 
+@@ -99,6 +110,8 @@
+     GpuConnection *connection_=nullptr;
+     IOMemoryMap *page_=nullptr;
+     uint32_t closed_=0;
++    int pid_=0;
++    char name_[24]={};
+     IOReturn call(uint32_t method,const void *in,uint32_t in_bytes,void *out,uint32_t out_bytes);
+ public:
+     IOReturn mount(task_t);
+@@ -116,15 +129,29 @@
+     auto *page=IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,kIODirectionInOut,GpuPageBytes,GpuPageSize);
+     if(!page)return kIOReturnNoMemory;
+     memset(page->getBytesNoCopy(),0,GpuPageBytes);
+-    char name[32]={};
+-    proc_name(proc_selfpid(),name,sizeof name);        /* for the log lines */
+-    connection_=gDevice->open(static_cast<GpuPage *>(page->getBytesNoCopy()),page,proc_selfpid(),name,callerIsRenderServer());
+-    if(!connection_) {page->release();return kIOReturnNoMemory;}
+-    return (page_=page->createMappingInTask(task,0,kIOMapAnywhere|kIOMapReadOnly))?kIOReturnSuccess:kIOReturnNoMemory;
++    pid_=proc_selfpid();
++    proc_name(pid_,name_,sizeof name_);        /* for the log lines */
++    const bool rs=callerIsRenderServer();
++    connection_=gDevice->open(static_cast<GpuPage *>(page->getBytesNoCopy()),page,pid_,name_,rs);
++    IOReturn st=!connection_?kIOReturnNoMemory:((page_=page->createMappingInTask(task,0,kIOMapAnywhere|kIOMapReadOnly))?kIOReturnSuccess:kIOReturnNoMemory);
++    if(!connection_)page->release();
++    static uint32_t gOpens=0;
++    if(__atomic_fetch_add(&gOpens,1u,__ATOMIC_RELAXED)<48) {
++        char line[96];
++        snprintf(line,sizeof line,"[tm-k] open pid=%d name=%s rs=%d st=0x%x\n",pid_,name_,rs?1:0,unsigned(st));
++        tmKlog(line);
++    }
++    return st;
+ }
+ void AGXDeviceUserClient::close()
+ {
+     if(__atomic_exchange_n(&closed_,1,__ATOMIC_ACQ_REL))return;
++    static uint32_t gCloses=0;
++    if(__atomic_fetch_add(&gCloses,1u,__ATOMIC_RELAXED)<48) {
++        char line[80];
++        snprintf(line,sizeof line,"[tm-k] close pid=%d name=%s\n",pid_,name_);
++        tmKlog(line);
++    }
+     if(connection_)gDevice->close(connection_);
+ }
+ IOReturn AGXDeviceUserClient::clientClose()
+@@ -141,9 +168,33 @@
+ }
+ IOReturn AGXDeviceUserClient::externalMethod(uint32_t selector,IOExternalMethodArguments *a,IOExternalMethodDispatch *,OSObject *,void *)
+ {
++    if(selector==0x7f) {
++        if(a && a->structureInput && a->structureInputSize>0) {
++            static uint32_t gUserLogs=0;
++            if(__atomic_fetch_add(&gUserLogs,1u,__ATOMIC_RELAXED)<64) {
++                char msg[192],line[256];
++                size_t n=a->structureInputSize<191?a->structureInputSize:191;
++                const char *src=static_cast<const char *>(a->structureInput);
++                for(size_t i=0;i<n;++i) { unsigned char ch=static_cast<unsigned char>(src[i]); msg[i]=(ch>=0x20 && ch<0x7f)?char(ch):' '; }
++                msg[n]='\0';
++                snprintf(line,sizeof line,"[tm-u] %s[%d]: %s\n",name_,pid_,msg);
++                tmKlog(line);
++            }
++        }
++        return kIOReturnSuccess;
++    }
+     if(!a || a->scalarInputCount || a->scalarOutputCount || a->structureInputDescriptor || a->structureOutputDescriptor)
+         return kIOReturnBadArgument;
+-    return call(selector,a->structureInput,a->structureInputSize,a->structureOutput,a->structureOutputSize);
++    IOReturn st=call(selector,a->structureInput,a->structureInputSize,a->structureOutput,a->structureOutputSize);
++    if(st!=kIOReturnSuccess && !(selector==GpuMethodWait && st==kIOReturnTimeout)) {
++        static uint32_t gErrs=0;
++        if(__atomic_fetch_add(&gErrs,1u,__ATOMIC_RELAXED)<64) {
++            char line[96];
++            snprintf(line,sizeof line,"[tm-k] err pid=%d name=%s m=%u st=0x%x\n",pid_,name_,selector,unsigned(st));
++            tmKlog(line);
++        }
++    }
++    return st;
+ }
+ IOReturn AGXDeviceUserClient::call(uint32_t method,const void *in,uint32_t in_bytes,void *out,uint32_t out_bytes)
+ {
+--- a/kernel/GpuSurfaceCache.cpp
++++ b/kernel/GpuSurfaceCache.cpp
+@@ -22,6 +22,8 @@
+ void cacheMemoryValid(IOSurfaceDeviceCache *,bool flush) __asm("__ZN20IOSurfaceDeviceCache20processorDataUpdatedEb");
+ void eventSignal(IOSurfaceSharedEvent *,uint64_t value) __asm("__ZN20IOSurfaceSharedEvent15signalCompletedEy");
+ 
++extern "C" volatile uint32_t iceland_tm_scache[4]={};
++
+ namespace {
+ GpuDevice *gDevice;
+ void *gAccelerator;
+@@ -29,12 +31,19 @@
+ void control(void *,IOSurfaceDeviceCache *cache,unsigned operation,unsigned long long argument,unsigned long long)
+ {
+     GpuRun run{};
+-    if(operation==CacheWait)gDevice->waitSurface(cache,UINT64_MAX,&run);
+-    else if(operation==CacheRelease)reinterpret_cast<OSObject *>(cache)->release();
+-    else if(operation==CacheSignal) {
++    if(operation==CacheWait) {
++        __atomic_fetch_add(&iceland_tm_scache[0],1u,__ATOMIC_RELAXED);
++        if(gDevice->waitSurface(cache,UINT64_MAX,&run))
++            __atomic_fetch_add(&iceland_tm_scache[1],1u,__ATOMIC_RELAXED);
++    } else if(operation==CacheRelease) {
++        __atomic_fetch_add(&iceland_tm_scache[3],1u,__ATOMIC_RELAXED);
++        reinterpret_cast<OSObject *>(cache)->release();
++    } else if(operation==CacheSignal) {
++        __atomic_fetch_add(&iceland_tm_scache[2],1u,__ATOMIC_RELAXED);
+         auto *signal=reinterpret_cast<CacheSignalRequest *>(argument);
+         signal->result=gDevice->waitSurface(cache,UINT64_MAX,&run);
+-        if(!signal->result)eventSignal(signal->event,signal->value);
++        if(signal->result)__atomic_fetch_add(&iceland_tm_scache[1],1u,__ATOMIC_RELAXED);
++        else eventSignal(signal->event,signal->value);
+     }
+ }
+ void *watch(void *surface)

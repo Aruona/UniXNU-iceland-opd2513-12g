@@ -11,6 +11,15 @@
  // What Metal's compiler service hands the plug-in: serialized bitcode (bit 8) of this version, in which it has already written the
 --- a/driver/Capabilities.mm
 +++ b/driver/Capabilities.mm
+@@ -12,7 +12,7 @@
+ // Core Image needs Apple2, QuartzCore batches draws with Apple3, and ANGLE and WebGPU need Mac2, which contains Mac1 and the common ones.
+ constexpr MTLGPUFamily families[] = {
+     MTLGPUFamilyApple1, MTLGPUFamilyApple2, MTLGPUFamilyApple3, MTLGPUFamily(2001) /* Mac1 */, MTLGPUFamilyMac2,
+-    MTLGPUFamilyCommon1, MTLGPUFamilyCommon2, MTLGPUFamilyCommon3, MTLGPUFamilyMetal4,
++    MTLGPUFamilyCommon1, MTLGPUFamilyCommon2, MTLGPUFamilyCommon3, MTLGPUFamilyMetal3, MTLGPUFamilyMetal4,
+ };
+ 
+ // The first number after the Macs' that Metal knows. Those three are for GPUs that get no new features: their shaders reach the compiler
 @@ -195,7 +195,7 @@
  // in CORPORATION, and so gets the set that asks least of a driver.
  - (NSString *)vendorName { return @"QUALCOMM CORPORATION"; }
@@ -20,6 +29,16 @@
  - (MTLDeviceLocation)location { return MTLDeviceLocationBuiltIn; }
  - (NSUInteger)locationNumber { return 0; }
  - (uint64_t)maxTransferRate { return 0; }
+--- a/driver/Plugin.mm
++++ b/driver/Plugin.mm
+@@ -16,7 +16,6 @@
+ // Core Animation asks its settings and not the device whether to compress the surfaces it makes. The display reads the compositor's
+ // compressed; an application's stay in plain rows, which the CPU reads as well.
+ void keepApplicationSurfacesPlain() {
+-    if (!strcmp(getprogname(), "WindowServer")) return;
+     CFPreferencesSetAppValue(CFSTR("CAEnableFramebufferCompression"), kCFBooleanFalse, kCFPreferencesCurrentApplication);
+     CFPreferencesSetAppValue(CFSTR("CAEnableIOSurfaceCompression"), kCFBooleanFalse, kCFPreferencesCurrentApplication);
+ }
 --- a/SurfacePixels.h
 +++ b/SurfacePixels.h
 @@ -40,14 +40,9 @@
@@ -52,3 +71,176 @@
  }
  
  // Compressed, the pixels lie in the GPU's order of channels and not the surface's, so only the surface's own format shows them right.
+--- a/backend/kernel.h
++++ b/backend/kernel.h
+@@ -11,6 +11,7 @@
+ const GpuPage *page();
+ 
+ kern_return_t call(GpuMethod, const void *in, size_t inBytes, void *out, size_t outBytes);
++void logLine(const char *msg);
+ 
+ template <class In>
+ kern_return_t call(GpuMethod method, const In &in) { return call(method, &in, sizeof(in), nullptr, 0); }
+--- a/backend/kernel.cc
++++ b/backend/kernel.cc
+@@ -1,6 +1,8 @@
+ // SPDX-License-Identifier: BSD-2-Clause-Patent
+ #include "kernel.h"
+ #include "../shader_abi.h"
++#include <algorithm>
++#include <cstring>
+ 
+ namespace kernel {
+ 
+@@ -26,4 +28,10 @@
+     return result == KERN_SUCCESS && returned != outBytes ? kIOReturnBadMessageID : result;
+ }
+ 
++void logLine(const char *msg) {
++    if (!connection || !msg || !*msg) return;
++    const size_t len = std::min(std::strlen(msg), size_t(191));
++    IOConnectCallMethod(connection, 0x7f, nullptr, 0, msg, len, nullptr, nullptr, nullptr, nullptr);
++}
++
+ }  // namespace kernel
+--- a/backend/adreno.h
++++ b/backend/adreno.h
+@@ -28,6 +28,7 @@
+ 
+ // The process's device, opened on the first call; null when the kernel has none.
+ Device *open(io_service_t accelerator);
++void logLine(const char *msg);
+ 
+ // ---- memory
+ 
+--- a/backend/device.cc
++++ b/backend/device.cc
+@@ -82,6 +82,8 @@
+     return device;
+ }
+ 
++void logLine(const char *msg) { kernel::logLine(msg); }
++
+ uint64_t hostTime(const Device *, uint64_t timestamp) {
+     mach_timebase_info_data_t host;
+     mach_timebase_info(&host);
+--- a/driver/Device.mm
++++ b/driver/Device.mm
+@@ -47,6 +47,9 @@
+     }
+     os_log_error(OS_LOG_DEFAULT, "Adreno Metal: refused: %{public}@", what);
+     fprintf(stderr, "Adreno Metal: refused: %s\n", what.UTF8String);
++    char buf[192];
++    snprintf(buf, sizeof buf, "refused: %s", what.UTF8String ?: "?");
++    adreno::logLine(buf);
+ }
+ 
+ NSError *driverError(NSString *text) {
+@@ -97,8 +100,15 @@
+ @synthesize registryID = _registryID, noMemory = _noMemory;
+ 
+ - (instancetype)initWithAccelerator:(io_service_t)accelerator {
+-    if (!(self = [super init]) || !(_gpu = adreno::open(accelerator)) || !(_queue = adreno::makeQueue(_gpu))) return nil;
+-    if (!(_compiler = [self newCompilerWithFlags:shader::serviceFlags])) return nil;
++    if (!(self = [super init]) || !(_gpu = adreno::open(accelerator))) return nil;
++    if (!(_queue = adreno::makeQueue(_gpu))) {
++        adreno::logLine("initWithAccelerator: makeQueue failed");
++        return nil;
++    }
++    if (!(_compiler = [self newCompilerWithFlags:shader::serviceFlags])) {
++        adreno::logLine("initWithAccelerator: newCompilerWithFlags failed");
++        return nil;
++    }
+     _surfaces = [NSMapTable strongToWeakObjectsMapTable];
+     _specialTextures = [NSMapTable strongToWeakObjectsMapTable];
+     _noMemory = [AdrenoMemory noneYetOn:self];
+--- a/driver/Compiler.mm
++++ b/driver/Compiler.mm
+@@ -132,6 +132,13 @@
+     return made;
+ }
+ 
++static void logCompilerError(const char *kind, NSError *err) {
++    if (!err) return;
++    char buf[192];
++    snprintf(buf, sizeof buf, "compile %s err: %s", kind, err.localizedDescription.UTF8String ?: "?");
++    adreno::logLine(buf);
++}
++
+ // ---- Metal's calls
+ 
+ // Every way to a pipeline comes through here.
+@@ -150,8 +157,16 @@
+     // Metal sets this option for compute and tile pipelines when MTL_LOG_COMPILE_STATS is on, but not for render pipelines, whose
+     // completion then uses a freed dictionary (27.3.1).
+     if (_MTLCompilePerformanceStatisticsEnabled() != 0) options |= 1u << 22;
+-    return [super newRenderPipelineStateWithDescriptorInternal:linkedFromSource(descriptor) options:options reflection:reflection
+-                                      destinationBinaryArchive:archive error:error compilerTask:compilerTask completionHandler:handler];
++    NSError *localErr = nil;
++    NSError **ep = error ? error : &localErr;
++    MTLNewRenderPipelineStateWithReflectionCompletionHandler wrapped = handler ? ^(id<MTLRenderPipelineState> ps, MTLRenderPipelineReflection *ref, NSError *err) {
++        if (err) logCompilerError("render", err);
++        handler(ps, ref, err);
++    } : nil;
++    id<MTLRenderPipelineState> res = [super newRenderPipelineStateWithDescriptorInternal:linkedFromSource(descriptor) options:options reflection:reflection
++                                      destinationBinaryArchive:archive error:(handler ? error : ep) compilerTask:compilerTask completionHandler:wrapped];
++    if (!handler && *ep) logCompilerError("render", *ep);
++    return res;
+ }
+ 
+ - (nullable id<MTLComputePipelineState>)newComputePipelineStateWithDescriptorInternal:(MTLComputePipelineDescriptor *)descriptor
+@@ -162,9 +177,17 @@
+                                                                                  error:(NSError **)error
+                                                                           compilerTask:(nullable id)compilerTask
+                                                                      completionHandler:(nullable MTLNewComputePipelineStateWithReflectionCompletionHandler)handler {
+-    return [super newComputePipelineStateWithDescriptorInternal:linkedFromSource(descriptor) options:options pipelineCache:cache
+-                                       destinationBinaryArchive:archive reflection:reflection error:error compilerTask:compilerTask
+-                                              completionHandler:handler];
++    NSError *localErr = nil;
++    NSError **ep = error ? error : &localErr;
++    MTLNewComputePipelineStateWithReflectionCompletionHandler wrapped = handler ? ^(id<MTLComputePipelineState> ps, MTLComputePipelineReflection *ref, NSError *err) {
++        if (err) logCompilerError("compute", err);
++        handler(ps, ref, err);
++    } : nil;
++    id<MTLComputePipelineState> res = [super newComputePipelineStateWithDescriptorInternal:linkedFromSource(descriptor) options:options pipelineCache:cache
++                                       destinationBinaryArchive:archive reflection:reflection error:(handler ? error : ep) compilerTask:compilerTask
++                                              completionHandler:wrapped];
++    if (!handler && *ep) logCompilerError("compute", *ep);
++    return res;
+ }
+ 
+ - (nullable id<MTLRenderPipelineState>)newRenderPipelineStateWithTileDescriptorInternal:(MTLTileRenderPipelineDescriptor *)descriptor
+@@ -174,8 +197,16 @@
+                                                                                    error:(NSError **)error
+                                                                             compilerTask:(nullable id)compilerTask
+                                                                        completionHandler:(nullable MTLNewRenderPipelineStateWithReflectionCompletionHandler)handler {
+-    return [super newRenderPipelineStateWithTileDescriptorInternal:linkedFromSource(descriptor) options:options reflection:reflection
+-                                          destinationBinaryArchive:archive error:error compilerTask:compilerTask completionHandler:handler];
++    NSError *localErr = nil;
++    NSError **ep = error ? error : &localErr;
++    MTLNewRenderPipelineStateWithReflectionCompletionHandler wrapped = handler ? ^(id<MTLRenderPipelineState> ps, MTLRenderPipelineReflection *ref, NSError *err) {
++        if (err) logCompilerError("tile", err);
++        handler(ps, ref, err);
++    } : nil;
++    id<MTLRenderPipelineState> res = [super newRenderPipelineStateWithTileDescriptorInternal:linkedFromSource(descriptor) options:options reflection:reflection
++                                          destinationBinaryArchive:archive error:(handler ? error : ep) compilerTask:compilerTask completionHandler:wrapped];
++    if (!handler && *ep) logCompilerError("tile", *ep);
++    return res;
+ }
+ 
+ // Metal leaves out what a cache had, also when an archive is to be filled. The archive then lacks the reflection of a function that was
+@@ -197,7 +228,13 @@
+     NSString *plugin = [bundle pathForResource:@"libAdrenoCompiler" ofType:@"dylib"];
+     // Metal's cache key covers the function, the pipeline and the driver's key; this identity covers the compiler. See metal_driver.py.
+     NSData *identity = [NSData dataWithContentsOfURL:[bundle URLForResource:@"compiler" withExtension:@"identity"]];
+-    if (!plugin || identity.length != CC_SHA256_DIGEST_LENGTH) return nil;
++    if (!plugin || identity.length != CC_SHA256_DIGEST_LENGTH) {
++        char buf[192];
++        snprintf(buf, sizeof buf, "newCompilerWithFlags missing plugin=%d idLen=%lu bundle=%s",
++                 plugin != nil, (unsigned long)identity.length, bundle.bundlePath.UTF8String ?: "?");
++        adreno::logLine(buf);
++        return nil;
++    }
+     static constexpr uint32_t chip = shader::chipID;
+     dispatch_data_t target = dispatch_data_create(&chip, sizeof chip, nil, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+     return [[AdrenoCompiler alloc] initWithTargetData:target

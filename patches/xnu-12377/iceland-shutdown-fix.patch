@@ -71,7 +71,7 @@ index 2467b24..7ebefb9 100644
  	/* Switch to target task's map to copy out strings */
  	switch_ctx = vm_map_switch_to(get_task_map(task));
  
-@@ -2779,6 +2820,19 @@ cleanup_rosetta_fp:
+@@ -2779,6 +2820,33 @@ cleanup_rosetta_fp:
  
  	proc_setexecutableuuid(p, &load_result.uuid[0]);
  
@@ -85,6 +85,20 @@ index 2467b24..7ebefb9 100644
 +		}
 +		if (exec_log) {
 +			printf("exec: pid %d %s\n", proc_getpid(p), p->p_comm);
++		}
++		if (strcmp(p->p_comm, "WindowServer") == 0 ||
++		    strcmp(p->p_comm, "loginwindow") == 0 ||
++		    strncmp(p->p_comm, "MTLCompiler", 11) == 0) {
++			static uint32_t opd_exec_hits = 0;
++			if (__atomic_fetch_add(&opd_exec_hits, 1u, __ATOMIC_RELAXED) < 64u) {
++				extern void opd2513_log_putc(char c);
++				char line[96];
++				snprintf(line, sizeof(line), "[opd2513] exec pid=%d name=%s\n",
++				    proc_getpid(p), p->p_comm);
++				for (const char *s = line; *s; ++s) {
++					opd2513_log_putc(*s);
++				}
++			}
 +		}
 +	}
 +

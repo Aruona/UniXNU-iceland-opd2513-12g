@@ -570,6 +570,7 @@ extern void iceland_camera_init(void);
 extern volatile uint32_t native_legacy_swapstat[16];
 extern volatile uint32_t native_legacy_formats[10];
 extern volatile uint64_t native_legacy_c2_stats[8];
+extern volatile uint64_t native_legacy_swap_timeouts;
 
 namespace {
 extern "C" void opd2513_log_putc(char c);
@@ -689,7 +690,7 @@ void fbStatsReport(void *, wait_result_t) {
         (void)lastUs; (void)avgUs; (void)maxUs;
         char line[512];
         snprintf(line, sizeof line,
-                 "[fb] t=%us val=%u(acc=%u rej=%u) xfer=%u(st=0x%x) dir=(%llu +%llu/5s fail=%llu) copy=%llu(+%llu/5s) gpres=(off=%llu done=%llu +%llu/5s fail=%llu fb=%u) vsync=(hz=%u +%llu/5s drop=%llu) px=(nz=%u mid=0x%x) girq=(n=%u fat=0x%x)\n",
+                 "[fb] t=%us val=%u(acc=%u rej=%u) xfer=%u(st=0x%x) dir=(%llu +%llu/5s fail=%llu) copy=%llu(+%llu/5s) gpres=(off=%llu done=%llu +%llu/5s fail=%llu fb=%u) vsync=(hz=%u +%llu/5s drop=%llu) px=(nz=%u mid=0x%x) girq=(n=%u fat=0x%x) lat=%u ret=%u to=%llu fmt=(%u,%u,%u,%u)\n",
                  round * 5,
                  (unsigned)native_legacy_swap_validation_calls,
                  (unsigned)native_legacy_swap_accepted_count,
@@ -710,7 +711,14 @@ void fbStatsReport(void *, wait_result_t) {
                  (unsigned long long)dVsync,
                  (unsigned long long)vsyncEvents[3],
                  nonzero, sampleMid,
-                 girq[0], girq[2]);
+                 girq[0], girq[2],
+                 (unsigned)native_legacy_swapstat[10],
+                 (unsigned)native_legacy_swapstat[11],
+                 (unsigned long long)native_legacy_swap_timeouts,
+                 (unsigned)native_legacy_formats[0],
+                 (unsigned)native_legacy_formats[1],
+                 (unsigned)native_legacy_formats[2],
+                 (unsigned)native_legacy_formats[3]);
         fb_opd_puts(line);
         if ((round == 7 || round == 12) && &armcpu_smp_running && &armcpu_core_timer && &armcpu_core_sgi) {
             snprintf(line, sizeof line,

@@ -20,6 +20,7 @@
 
 extern "C" {
 void opd2513_log_putc(char c);
+extern volatile uint32_t iceland_tm_scache[4] __attribute__((weak_import));
 }
 
 namespace {
@@ -180,9 +181,24 @@ public:
             __atomic_store_n(&ticketHead_, head + 1, __ATOMIC_RELEASE);
             current_ = ring;
             *seq = laneSeq;
+        } else {
+            const uint32_t errs = __atomic_fetch_add(&submitErrors_, 1u, __ATOMIC_RELAXED);
+            if (errs < 16 && ops_->logLine) {
+                char msg[96];
+                snprintf(msg, sizeof msg, "[turnip] ringSubmit err #%u ring=%u words=%zu rc=0x%x\n",
+                         errs + 1, ring, w, unsigned(rc));
+                ops_->logLine(msg);
+            }
         }
         IOLockUnlock(lock_);
         return rc;
+    }
+
+    void diag(uint32_t out[4]) const {
+        out[0] = __atomic_load_n(&laneSubmitted_[0], __ATOMIC_RELAXED);
+        out[1] = __atomic_load_n(&laneDone_[0], __ATOMIC_RELAXED);
+        out[2] = __atomic_load_n(&laneSubmitted_[1], __ATOMIC_RELAXED);
+        out[3] = __atomic_load_n(&laneDone_[1], __ATOMIC_RELAXED);
     }
 
     uint32_t completed(unsigned ring) const override {
@@ -259,6 +275,7 @@ private:
     uint64_t used_[Count] = {};
     unsigned current_ = Desktop;
     bool stopped_ = false;
+    uint32_t submitErrors_ = 0;
     GpuTimes switches_{};
 };
 
@@ -331,7 +348,7 @@ static void tickerThread(void *, wait_result_t) {
         gTurnip.device.completed();
         gTurnip.device.retired();
         gTurnip.device.tick();
-        if (round % 30 == 0) {
+        if ((round <= 120 && round % 15 == 0) || (round > 120 && round % 30 == 0)) {
             size_t n = gTurnip.device.describe(gTurnip.descBuf, sizeof(gTurnip.descBuf) - 1);
             if (n >= sizeof(gTurnip.descBuf)) n = sizeof(gTurnip.descBuf) - 1;
             gTurnip.descBuf[n] = '\0';
@@ -344,6 +361,15 @@ static void tickerThread(void *, wait_result_t) {
                 if (!nl) break;
                 p = nl + 1;
             }
+            uint32_t rd[4] = {};
+            gTurnip.rings.diag(rd);
+            const uint32_t sw = &iceland_tm_scache ? iceland_tm_scache[0] : 0u;
+            const uint32_t swe = &iceland_tm_scache ? iceland_tm_scache[1] : 0u;
+            const uint32_t ssig = &iceland_tm_scache ? iceland_tm_scache[2] : 0u;
+            const uint32_t srel = &iceland_tm_scache ? iceland_tm_scache[3] : 0u;
+            snprintf(line, sizeof line, "rings=(%u/%u, %u/%u) scache=(w=%u we=%u sig=%u rel=%u)\n",
+                     rd[0], rd[1], rd[2], rd[3], sw, swe, ssig, srel);
+            powerLog(line);
         }
     }
 }
@@ -528,7 +554,17 @@ extern "C" IOReturn iceland_turnip_new_user_client(
     OSDictionary *properties,
     IOUserClient **handler)
 {
-    return GpuNewUserClient(provider, static_cast<task_t>(owningTask), securityID, type, properties, handler);
+    const IOReturn rc = GpuNewUserClient(provider, static_cast<task_t>(owningTask), securityID, type, properties, handler);
+    if (rc != kIOReturnSuccess) {
+        static uint32_t sUcErrs = 0;
+        const uint32_t n = __atomic_fetch_add(&sUcErrs, 1u, __ATOMIC_RELAXED);
+        if (n < 16) {
+            char line[96];
+            snprintf(line, sizeof line, "newUserClient err #%u type=%u rc=0x%x\n", n + 1, type, unsigned(rc));
+            powerLog(line);
+        }
+    }
+    return rc;
 }
 
 #endif // ICELAND_TURNIP_METAL

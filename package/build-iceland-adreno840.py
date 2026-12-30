@@ -328,6 +328,9 @@ def main():
     for src in cpp_sources:
         dst = objs_dir / (src.stem + '.o')
         extra = ('-include', str(a840_dir / 'NativeAdrenoGpuContext.h')) if src.name == 'NativeAdrenoPublish.cpp' else ()
+        if src.name == 'NativeAdrenoPublish.cpp' and os.environ.get('ICELAND_TURNIPMETAL_DIR'):
+            # Keep TurnipMetal's GpuUserClient as the sole AGXDeviceUserClient (symbols + OSMetaClass name).
+            extra = (*extra, '-DAGXDeviceUserClient=NativeAdrenoLegacyUserClient')
         if src.name == 'IcelandGpuPower.cpp' and os.environ.get('ICELAND_TURNIPMETAL_DIR'):
             extra = (*extra, '-DICELAND_TURNIP_METAL=1')
         # The original Adreno740 header predates the idle-ring restore API.

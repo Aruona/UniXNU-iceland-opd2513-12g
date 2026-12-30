@@ -43,6 +43,9 @@ IOReturn iceland_turnip_start(
 // Returns true once iceland_turnip_start() succeeded.
 bool iceland_turnip_active(void);
 
+// Waits up to timeout_ns for the latest TurnipMetal GPU write to an IOSurface to retire.
+IOReturn iceland_turnip_wait_surface(const void *surface, uint64_t timeout_ns);
+
 // Called from SPI 332 fence interrupt handler (gpuIrq).
 void iceland_turnip_irq(void);
 

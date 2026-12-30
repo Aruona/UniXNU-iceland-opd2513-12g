@@ -534,6 +534,12 @@ extern "C" bool iceland_turnip_active(void) {
     return __atomic_load_n(&gTurnip.active, __ATOMIC_ACQUIRE);
 }
 
+extern "C" IOReturn iceland_turnip_wait_surface(const void *surface, uint64_t timeout_ns) {
+    if (!__atomic_load_n(&gTurnip.active, __ATOMIC_ACQUIRE) || !surface) return kIOReturnSuccess;
+    GpuRun run{};
+    return gTurnip.device.waitSurface(surface, mach_absolute_time() + GpuNsToAbs(timeout_ns), &run);
+}
+
 extern "C" void iceland_turnip_irq(void) {
     if (!__atomic_load_n(&gTurnip.active, __ATOMIC_ACQUIRE)) return;
     gTurnip.rings.pollCompleted();

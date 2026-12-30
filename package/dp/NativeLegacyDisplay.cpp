@@ -332,6 +332,8 @@ struct NativeAdrenoSurfaceFenceInfo {
 extern "C" bool native_adreno_fences(uint32_t *submitted,uint32_t *retired) __attribute__((weak_import));
 extern "C" bool native_adreno_fences_detail(uint32_t *,uint32_t *,uint32_t *) __attribute__((weak_import));
 extern "C" bool native_adreno_surface_fence(uint64_t first_pa,uint64_t mid_pa,uint64_t last_pa,NativeAdrenoSurfaceFenceInfo *info) __attribute__((weak_import));
+extern "C" bool iceland_turnip_active(void) __attribute__((weak_import));
+extern "C" IOReturn iceland_turnip_wait_surface(const void *surface,uint64_t timeout_ns) __attribute__((weak_import));
 extern "C" void native_adreno_register_display_wake(void (*cb)(void *ctx),void *ctx) __attribute__((weak_import));
 extern "C" void native_adreno_arm_display_watch(uint32_t r0Target,uint32_t r1Target,uint32_t globalTarget,bool useSurface) __attribute__((weak_import));
 extern "C" void native_adreno_disarm_display_watch(void) __attribute__((weak_import));
@@ -1302,7 +1304,8 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         // Owned WindowServer 3392x2400 UBWC 6.0 companion BOs are included in backend-xnu-adreno's
         // submit manifest on GPU writes, so their {pages[0], pages[count/2], pages[count-1]} match
         // E1 per-surface fences cleanly (avoiding global GPU fence serialization at 144 Hz).
-        const bool useE1Query=(&native_adreno_surface_fence!=nullptr) && (primarySlot!=nullptr);
+        const bool turnipOn=(&iceland_turnip_active!=nullptr) && iceland_turnip_active();
+        const bool useE1Query=!turnipOn && (&native_adreno_surface_fence!=nullptr) && (primarySlot!=nullptr);
         if(useE1Query) {
             known=native_adreno_surface_fence(primarySlot->physical,primarySlot->midPhysical,primarySlot->lastPhysical,&sfi);
             if(known && !fenceCaptured && extraSlots) {
@@ -1450,6 +1453,32 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
             kickSwapQueue();
         }
     }
+    static void syncTurnipDirectSlot(const DirectSlot &slot) {
+        if(!&iceland_turnip_active || !iceland_turnip_active())return;
+        if(slot.surface && &iceland_turnip_wait_surface) {
+            (void)iceland_turnip_wait_surface(slot.surface,50000000ULL);
+        }
+        if(slot.memory && !slot.isUbwc) {
+            const uint64_t len=slot.memory->getLength();
+            if(len && len<=(48ull<<20)) {
+                if(IOMemoryMap *m=slot.memory->map(kIOMapAnywhere|kIOMapReadOnly|kIOMapCopybackCache)) {
+                    const uintptr_t va=(uintptr_t)m->getVirtualAddress();
+                    if(va && m->getLength()>=len) {
+                        uint64_t ctr=0;
+                        __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
+                        uintptr_t line=4ull<<((ctr>>16)&0xfu);
+                        if(line<16u || line>256u)line=64u;
+                        const uintptr_t end=va+len;
+                        for(uintptr_t p=va&~(line-1u);p<end;p+=line) {
+                            __asm__ volatile("dc cvac, %0" :: "r"(p) : "memory");
+                        }
+                        __asm__ volatile("dsb sy" ::: "memory");
+                    }
+                    m->release();
+                }
+            }
+        }
+    }
     void flipStagedNow() {
         if(!stagedRequest || stagedSlot<0)return;
         if(stagedRequest!=pendingSwapRequest()) {
@@ -1472,6 +1501,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         pendingE1=stagedE1;
         clearStaged();
         native_legacy_swap_stage(1);
+        syncTurnipDirectSlot(directSlots[slot]);
         if (native_legacy_direct[0] < 4) {
             uint32_t dw = 0, dh = 0; getDisplayDimensions(&dw, &dh);
             logDirectFlipSample(native_legacy_direct[0], slot, directSlots[slot].iova, dw, dh, stride, 0u,
@@ -2423,6 +2453,7 @@ public:
                 }
                 noteScanTaken(request,directSlots[slot].memory);
                 native_legacy_swap_stage(1);
+                syncTurnipDirectSlot(directSlots[slot]);
                 if (native_legacy_direct[0] < 4) {
                     logDirectFlipSample(native_legacy_direct[0], slot, directSlots[slot].iova, width, height, sourceStride,
                                         format, directSlots[slot].isUbwc, directSlots[slot].memory);

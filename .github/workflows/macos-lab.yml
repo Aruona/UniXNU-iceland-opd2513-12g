@@ -746,6 +746,15 @@ jobs:
           test -f "$PWD/turnipmetal-work/TurnipMetal.bundle/Contents/Resources/libAdrenoCompiler.dylib"
           echo "ICELAND_TURNIPMETAL_BUNDLE=$PWD/turnipmetal-work/TurnipMetal.bundle" >> "$GITHUB_ENV"
 
+      - name: Save TurnipMetal build cache
+        if: inputs.enable_turnip_metal && steps.build-turnipmetal.outcome == 'success' && steps.turnipmetal-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            turnipmetal-work
+            turnipmetal-inputs
+          key: turnipmetal-a840-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.turnipmetal_ref }}-${{ hashFiles('device/patches/turnipmetal/**', 'device/scripts/build-iceland-turnipmetal.py') }}
+
       - name: Build Ath12kWifi kernel objects
         run: |
           TREE="UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree"

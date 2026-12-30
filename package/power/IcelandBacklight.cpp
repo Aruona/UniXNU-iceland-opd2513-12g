@@ -84,11 +84,9 @@ constexpr uint8_t  kRegBrtLsb       = 0x04u;
 constexpr uint8_t  kRegBrtMsb       = 0x05u;
 
 constexpr uint32_t kMaxLevel        = 3542u; // Stock manual ceiling (12-bit KTZ8869)
-constexpr uint32_t kMinLitLevel     = 80u;   // Dim-readable slider floor (bar 0 never goes pitch black)
 constexpr uint32_t kDefaultLevel    = 1417u;
 constexpr uint32_t kMinNits         = 2u;
 constexpr uint32_t kMidNits         = 404u;  // Matches kMacMarketingTable[12] (DBV 2676)
-constexpr uint32_t kMaxNits         = 717u;  // Matches kMacMarketingTable[16] (DBV 3542)
 constexpr uint32_t kMinMilliNits    = 2210u; // Factory OPD2513 DBV 80 = 2.2105 nits
 constexpr uint32_t kMaxMilliNits    = 716881u; // Factory OPD2513 DBV 3542 = 716.881 nits
 constexpr uint32_t kStepMs          = 16u;

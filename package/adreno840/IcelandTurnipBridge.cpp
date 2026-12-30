@@ -4,7 +4,9 @@
 
 #include "IcelandTurnipBridge.h"
 #include "IcelandA840HwInit.h"
+#define GpuPageBytes NativeAdrenoGpuPageBytes
 #include "NativeAdrenoGpuContext.h"
+#undef GpuPageBytes
 #include "AdrenoPM4.h"
 #include "GpuDevice.h"
 #include "GpuUserClient.h"
@@ -417,7 +419,7 @@ extern "C" IOReturn iceland_turnip_start(
         rc = gTurnip.space.reserveAt(&gTurnip.kbufRanges[i], kbufs[i].iova, kbufs[i].bytes);
         if (rc) return rc;
         const bool isCode = (i == 0 || i == 11); // SQE / AQE
-        const GpuAccess acc{isCode ? (ArmSmmu4KRead | ArmSmmu4KExecute) : (ArmSmmu4KRead | ArmSmmu4KWrite), true};
+        const GpuAccess acc{static_cast<unsigned>(isCode ? (ArmSmmu4KRead | ArmSmmu4KExecute) : (ArmSmmu4KRead | ArmSmmu4KWrite)), true};
         rc = gTurnip.space.map(&gTurnip.kbufRanges[i], gTurnip.kbufMem[i], acc);
         if (rc) return rc;
         mappedCount++;

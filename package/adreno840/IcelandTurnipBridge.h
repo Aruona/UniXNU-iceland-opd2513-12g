@@ -3,6 +3,7 @@
 // OPD2513 (SM8850P / Adreno 840) verified hardware bring-up in IcelandGpuPower.cpp.
 #ifndef ICELAND_TURNIP_BRIDGE_H
 #define ICELAND_TURNIP_BRIDGE_H
+#include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <IOKit/IOReturn.h>

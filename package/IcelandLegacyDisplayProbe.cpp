@@ -26,6 +26,7 @@ extern "C" IOService *native_gop_presenter_create(void);
 extern "C" bool native_gop_gpu_offer(IOService *, void *display, IOMemoryDescriptor *, uint64_t stride, uint32_t width, uint32_t height, uint32_t format);
 extern "C" void native_gop_presenter_set_source(IOService *presenter, IOService *nub);
 extern "C" void iceland_dp_init(void) __attribute__((weak_import));
+extern "C" bool iceland_dpu_ubwc_log(unsigned elapsedSeconds);
 
 static IOService *pendingLegacyDisplay;
 static IOService *activeGOPPresenter, *activeGOPNub;
@@ -712,6 +713,7 @@ void fbStatsReport(void *, wait_result_t) {
                  nonzero, sampleMid,
                  girq[0], girq[2]);
         fb_opd_puts(line);
+        if (round < 40) iceland_dpu_ubwc_log(round * 5);
         if ((round == 7 || round == 12) && &armcpu_smp_running && &armcpu_core_timer && &armcpu_core_sgi) {
             snprintf(line, sizeof line,
                      "[smp] t=%us run=%u tmr=[%u,%u,%u,%u,%u,%u,%u,%u] ipi=[%u,%u,%u,%u,%u,%u,%u,%u]\n",
@@ -726,6 +728,10 @@ void fbStatsReport(void *, wait_result_t) {
                      (unsigned)armcpu_core_sgi[6], (unsigned)armcpu_core_sgi[7]);
             fb_opd_puts(line);
         }
+    }
+    for (unsigned seconds = 200; seconds <= 1800 && iceland_dpu_ubwc_log(seconds);
+         seconds += 30) {
+        IOSleep(30000);
     }
     thread_terminate(current_thread());
 }

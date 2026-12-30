@@ -143,6 +143,7 @@ kernel_args = [
   "fb-gpu=1",
   "fb-bgra=1",
   "dpu-direct=1",
+  "dpu-ubwc-ws=1",
   "dpu-dfps=144",
   "no-lc=1",
   "ca-triple-buffer=1",

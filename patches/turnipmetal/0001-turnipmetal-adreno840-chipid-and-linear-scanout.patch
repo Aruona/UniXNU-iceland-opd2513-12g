@@ -170,18 +170,21 @@
  // ---- Metal's calls
  
  // Every way to a pipeline comes through here.
-@@ -150,8 +157,16 @@
+@@ -150,8 +157,19 @@
      // Metal sets this option for compute and tile pipelines when MTL_LOG_COMPILE_STATS is on, but not for render pipelines, whose
      // completion then uses a freed dictionary (27.3.1).
      if (_MTLCompilePerformanceStatisticsEnabled() != 0) options |= 1u << 22;
 -    return [super newRenderPipelineStateWithDescriptorInternal:linkedFromSource(descriptor) options:options reflection:reflection
 -                                      destinationBinaryArchive:archive error:error compilerTask:compilerTask completionHandler:handler];
-+    NSError *localErr = nil;
-+    NSError **ep = error ? error : &localErr;
-+    MTLNewRenderPipelineStateWithReflectionCompletionHandler wrapped = handler ? ^(id<MTLRenderPipelineState> ps, MTLRenderPipelineReflection *ref, NSError *err) {
-+        if (err) logCompilerError("render", err);
-+        handler(ps, ref, err);
-+    } : nil;
++    NSError *__autoreleasing localErr = nil;
++    NSError *__autoreleasing *ep = error ? error : &localErr;
++    MTLNewRenderPipelineStateWithReflectionCompletionHandler wrapped = nil;
++    if (handler) {
++        wrapped = ^(id<MTLRenderPipelineState> ps, MTLRenderPipelineReflection *ref, NSError *err) {
++            if (err) logCompilerError("render", err);
++            handler(ps, ref, err);
++        };
++    }
 +    id<MTLRenderPipelineState> res = [super newRenderPipelineStateWithDescriptorInternal:linkedFromSource(descriptor) options:options reflection:reflection
 +                                      destinationBinaryArchive:archive error:(handler ? error : ep) compilerTask:compilerTask completionHandler:wrapped];
 +    if (!handler && *ep) logCompilerError("render", *ep);
@@ -189,19 +192,22 @@
  }
  
  - (nullable id<MTLComputePipelineState>)newComputePipelineStateWithDescriptorInternal:(MTLComputePipelineDescriptor *)descriptor
-@@ -162,9 +177,17 @@
+@@ -162,9 +180,20 @@
                                                                                   error:(NSError **)error
                                                                            compilerTask:(nullable id)compilerTask
                                                                       completionHandler:(nullable MTLNewComputePipelineStateWithReflectionCompletionHandler)handler {
 -    return [super newComputePipelineStateWithDescriptorInternal:linkedFromSource(descriptor) options:options pipelineCache:cache
 -                                       destinationBinaryArchive:archive reflection:reflection error:error compilerTask:compilerTask
 -                                              completionHandler:handler];
-+    NSError *localErr = nil;
-+    NSError **ep = error ? error : &localErr;
-+    MTLNewComputePipelineStateWithReflectionCompletionHandler wrapped = handler ? ^(id<MTLComputePipelineState> ps, MTLComputePipelineReflection *ref, NSError *err) {
-+        if (err) logCompilerError("compute", err);
-+        handler(ps, ref, err);
-+    } : nil;
++    NSError *__autoreleasing localErr = nil;
++    NSError *__autoreleasing *ep = error ? error : &localErr;
++    MTLNewComputePipelineStateWithReflectionCompletionHandler wrapped = nil;
++    if (handler) {
++        wrapped = ^(id<MTLComputePipelineState> ps, MTLComputePipelineReflection *ref, NSError *err) {
++            if (err) logCompilerError("compute", err);
++            handler(ps, ref, err);
++        };
++    }
 +    id<MTLComputePipelineState> res = [super newComputePipelineStateWithDescriptorInternal:linkedFromSource(descriptor) options:options pipelineCache:cache
 +                                       destinationBinaryArchive:archive reflection:reflection error:(handler ? error : ep) compilerTask:compilerTask
 +                                              completionHandler:wrapped];
@@ -210,18 +216,21 @@
  }
  
  - (nullable id<MTLRenderPipelineState>)newRenderPipelineStateWithTileDescriptorInternal:(MTLTileRenderPipelineDescriptor *)descriptor
-@@ -174,8 +197,16 @@
+@@ -174,8 +203,19 @@
                                                                                     error:(NSError **)error
                                                                              compilerTask:(nullable id)compilerTask
                                                                         completionHandler:(nullable MTLNewRenderPipelineStateWithReflectionCompletionHandler)handler {
 -    return [super newRenderPipelineStateWithTileDescriptorInternal:linkedFromSource(descriptor) options:options reflection:reflection
 -                                          destinationBinaryArchive:archive error:error compilerTask:compilerTask completionHandler:handler];
-+    NSError *localErr = nil;
-+    NSError **ep = error ? error : &localErr;
-+    MTLNewRenderPipelineStateWithReflectionCompletionHandler wrapped = handler ? ^(id<MTLRenderPipelineState> ps, MTLRenderPipelineReflection *ref, NSError *err) {
-+        if (err) logCompilerError("tile", err);
-+        handler(ps, ref, err);
-+    } : nil;
++    NSError *__autoreleasing localErr = nil;
++    NSError *__autoreleasing *ep = error ? error : &localErr;
++    MTLNewRenderPipelineStateWithReflectionCompletionHandler wrapped = nil;
++    if (handler) {
++        wrapped = ^(id<MTLRenderPipelineState> ps, MTLRenderPipelineReflection *ref, NSError *err) {
++            if (err) logCompilerError("tile", err);
++            handler(ps, ref, err);
++        };
++    }
 +    id<MTLRenderPipelineState> res = [super newRenderPipelineStateWithTileDescriptorInternal:linkedFromSource(descriptor) options:options reflection:reflection
 +                                          destinationBinaryArchive:archive error:(handler ? error : ep) compilerTask:compilerTask completionHandler:wrapped];
 +    if (!handler && *ep) logCompilerError("tile", *ep);
@@ -229,7 +238,7 @@
  }
  
  // Metal leaves out what a cache had, also when an archive is to be filled. The archive then lacks the reflection of a function that was
-@@ -197,7 +228,13 @@
+@@ -197,7 +237,13 @@
      NSString *plugin = [bundle pathForResource:@"libAdrenoCompiler" ofType:@"dylib"];
      // Metal's cache key covers the function, the pipeline and the driver's key; this identity covers the compiler. See metal_driver.py.
      NSData *identity = [NSData dataWithContentsOfURL:[bundle URLForResource:@"compiler" withExtension:@"identity"]];

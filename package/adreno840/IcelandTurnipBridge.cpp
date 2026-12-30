@@ -28,8 +28,9 @@ enum : uint32_t {
     kPm4IndirectBuffer = 0x3f,
     kPm4Nop = 0x10,
     kPm4WaitForIdle = 0x26,
-    kPm4CacheFlush7 = 0x32,
-    kPm4CacheInvalidate7 = 0x33,
+    kPm4EventWrite7 = 0x46,
+    kEventCacheFlush7 = 0x32,
+    kEventCacheInvalidate7 = 0x33,
     kPm4ThreadControl = 0x17,
     kTicketMask = 255,
     kTicketCount = 256,
@@ -42,7 +43,7 @@ struct BoardOps {
     uint32_t (*gpuRd32)(uint32_t) = nullptr;
     void (*gpuWr32)(uint32_t, uint32_t) = nullptr;
     uint64_t (*gpuRd64)(uint32_t) = nullptr;
-    IOReturn (*ringSubmit)(const uint32_t *, size_t, uint32_t *) = nullptr;
+    IOReturn (*ringSubmit)(uint32_t, const uint32_t *, size_t, uint32_t *) = nullptr;
     uint32_t (*ringCompleted)(void) = nullptr;
     bool (*isSleeping)(void) = nullptr;
     bool (*isAwake)(void) = nullptr;
@@ -147,19 +148,14 @@ public:
 
         IOLockLock(lock_);
         size_t w = 0;
-        if (count && context != lastContext_) {
-            // Drain & flush between different process contexts on the shared hardware ring.
-            AdrenoPM4Type7(kPm4WaitForIdle, 0, &words_[w++]);
-            AdrenoPM4Type7(kPm4CacheFlush7, 0, &words_[w++]);
-            AdrenoPM4Type7(kPm4CacheInvalidate7, 0, &words_[w++]);
-            lastContext_ = context;
-        }
         for (unsigned i = 0; i < count; ++i) {
             if (i && (ibs[i].flags & GpuIbBegins)) {
-                if (w + 8 >= kMaxSubmitWords) break;
+                if (w + 9 >= kMaxSubmitWords) break;
                 AdrenoPM4Type7(kPm4WaitForIdle, 0, &words_[w++]);
-                AdrenoPM4Type7(kPm4CacheFlush7, 0, &words_[w++]);
-                AdrenoPM4Type7(kPm4CacheInvalidate7, 0, &words_[w++]);
+                AdrenoPM4Type7(kPm4EventWrite7, 1, &words_[w++]);
+                words_[w++] = kEventCacheFlush7;
+                AdrenoPM4Type7(kPm4EventWrite7, 1, &words_[w++]);
+                words_[w++] = kEventCacheInvalidate7;
             }
             if (w + 4 >= kMaxSubmitWords) {
                 IOLockUnlock(lock_);
@@ -176,11 +172,12 @@ public:
         }
 
         uint32_t hwFence = 0;
-        const IOReturn rc = ops_->ringSubmit(words_, w, &hwFence);
+        const IOReturn rc = ops_->ringSubmit(context, words_, w, &hwFence);
         if (rc == kIOReturnSuccess) {
             const uint32_t laneSeq = ++laneSubmitted_[ring];
-            tickets_[ticketHead_ & kTicketMask] = {hwFence, laneSeq, uint8_t(ring), 1};
-            ticketHead_++;
+            const uint32_t head = __atomic_load_n(&ticketHead_, __ATOMIC_RELAXED);
+            tickets_[head & kTicketMask] = {hwFence, laneSeq, uint8_t(ring), 1};
+            __atomic_store_n(&ticketHead_, head + 1, __ATOMIC_RELEASE);
             current_ = ring;
             *seq = laneSeq;
         }
@@ -193,27 +190,36 @@ public:
         return __atomic_load_n(&laneDone_[ring], __ATOMIC_ACQUIRE);
     }
 
-    void pollCompleted() {
-        if (!ops_ || !ops_->ringCompleted) return;
+    bool pollCompleted() {
+        if (!ops_ || !ops_->ringCompleted) return false;
         const uint32_t hwDone = ops_->ringCompleted();
-        uint32_t tail = __atomic_load_n(&ticketTail_, __ATOMIC_RELAXED);
+        const uint32_t startTail = __atomic_load_n(&ticketTail_, __ATOMIC_ACQUIRE);
         const uint32_t head = __atomic_load_n(&ticketHead_, __ATOMIC_ACQUIRE);
+        uint32_t tail = startTail;
+        bool advanced = false;
         while (tail != head) {
             const Ticket &t = tickets_[tail & kTicketMask];
             if (!t.valid) break;
             if (!seqReached(hwDone, t.hwFence)) break;
-            const uint32_t prev = __atomic_load_n(&laneDone_[t.lane], __ATOMIC_RELAXED);
-            if (int32_t(t.laneSeq - prev) > 0) {
-                __atomic_store_n(&laneDone_[t.lane], t.laneSeq, __ATOMIC_RELEASE);
+            uint32_t prev = __atomic_load_n(&laneDone_[t.lane], __ATOMIC_RELAXED);
+            while (int32_t(t.laneSeq - prev) > 0) {
+                if (__atomic_compare_exchange_n(&laneDone_[t.lane], &prev, t.laneSeq,
+                                                false, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
+                    advanced = true;
+                    break;
+                }
             }
             tail++;
         }
-        __atomic_store_n(&ticketTail_, tail, __ATOMIC_RELEASE);
+        if (tail != startTail) {
+            uint32_t oldTail = startTail;
+            (void)__atomic_compare_exchange_n(&ticketTail_, &oldTail, tail,
+                                              false, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+        }
+        return advanced;
     }
 
-    void look() override {
-        pollCompleted();
-    }
+    void look() override;
 
     unsigned current() const override {
         return __atomic_load_n(&current_, __ATOMIC_RELAXED);
@@ -251,7 +257,6 @@ private:
     uint32_t laneSubmitted_[Count] = {};
     uint32_t laneDone_[Count] = {};
     uint64_t used_[Count] = {};
-    uint32_t lastContext_ = 0xffffffffu;
     unsigned current_ = Desktop;
     bool stopped_ = false;
     GpuTimes switches_{};
@@ -272,6 +277,12 @@ struct TurnipState {
 };
 
 static TurnipState gTurnip;
+
+void IcelandTurnipRings::look() {
+    if (pollCompleted() && gTurnip.retireCall) {
+        GpuCallEnter(gTurnip.retireCall);
+    }
+}
 
 static IOReturn powerAcquire(void *) {
     if (gTurnip.ops.isSleeping && gTurnip.ops.isSleeping()) return kIOReturnBusy;
@@ -317,6 +328,8 @@ static void tickerThread(void *, wait_result_t) {
         if (!gTurnip.active) return;
         pairClock();
         gTurnip.rings.pollCompleted();
+        gTurnip.device.completed();
+        gTurnip.device.retired();
         gTurnip.device.tick();
         if (round % 30 == 0) {
             size_t n = gTurnip.device.describe(gTurnip.descBuf, sizeof(gTurnip.descBuf) - 1);
@@ -326,7 +339,7 @@ static void tickerThread(void *, wait_result_t) {
             for (char *p = gTurnip.descBuf; *p;) {
                 char *nl = strchr(p, '\n');
                 if (nl) *nl = '\0';
-                snprintf(line, sizeof line, "[turnip] %s\n", p);
+                snprintf(line, sizeof line, "%s\n", p);
                 powerLog(line);
                 if (!nl) break;
                 p = nl + 1;
@@ -349,7 +362,7 @@ extern "C" IOReturn iceland_turnip_start(
     uint32_t (*gpu_rd32)(uint32_t reg),
     void (*gpu_wr32)(uint32_t reg, uint32_t val),
     uint64_t (*gpu_rd64)(uint32_t reg),
-    IOReturn (*ring_submit)(const uint32_t *words, size_t count, uint32_t *seq),
+    IOReturn (*ring_submit)(uint32_t context, const uint32_t *words, size_t count, uint32_t *seq),
     uint32_t (*ring_completed)(void),
     bool (*is_sleeping)(void),
     bool (*is_awake)(void),

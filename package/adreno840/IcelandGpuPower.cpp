@@ -1524,10 +1524,18 @@ static uint64_t turnipGpuRd64(uint32_t reg) {
     const uint32_t hi = gpuRd(reg + 1);
     return uint64_t(lo) | (uint64_t(hi) << 32);
 }
-static IOReturn turnipRingSubmit(const uint32_t *words, size_t count, uint32_t *seq) {
-    return gRing.submit(words, count, seq);
+static IOReturn turnipRingSubmit(uint32_t context, const uint32_t *words, size_t count, uint32_t *seq) {
+    static bool sFirstTurnipSubmit = true;
+    if (sFirstTurnipSubmit) {
+        sFirstTurnipSubmit = false;
+        gRing.requestContextReset();
+    }
+    gRing.useContext(context ? context : 1u);
+    return gRing.submitFramed(words, count, seq);
 }
 static uint32_t turnipRingCompleted(void) {
+    uint32_t v = 0;
+    if (gRing.fenceValue(&v) == kIOReturnSuccess) return v;
     __asm__ volatile("dsb sy" ::: "memory");
     return gGpuCpu[2] ? gGpuCpu[2][1] : 0u;
 }

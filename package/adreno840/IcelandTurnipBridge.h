@@ -33,7 +33,7 @@ IOReturn iceland_turnip_start(
     uint32_t (*gpu_rd32)(uint32_t reg),
     void (*gpu_wr32)(uint32_t reg, uint32_t val),
     uint64_t (*gpu_rd64)(uint32_t reg),
-    IOReturn (*ring_submit)(const uint32_t *words, size_t count, uint32_t *seq),
+    IOReturn (*ring_submit)(uint32_t context, const uint32_t *words, size_t count, uint32_t *seq),
     uint32_t (*ring_completed)(void),
     bool (*is_sleeping)(void),
     bool (*is_awake)(void),

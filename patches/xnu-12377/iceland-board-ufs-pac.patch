@@ -29,7 +29,34 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 index 6463d77..2db7dc4 100644
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -9950,6 +9950,7 @@ load_init_program(proc_t p)
+@@ -2827,6 +2827,8 @@
+ 	}
+ 
++	extern void opd2513_gpu_process_trace(int pid, const char *name, int wait_status);
++	opd2513_gpu_process_trace(proc_getpid(p), p->p_comm, -1);
+ #if CONFIG_DTRACE
+ 	dtrace_proc_exec(p);
+ #endif
+ 
+@@ -9539,4 +9541,17 @@ native_owner_macos_gpu_addon(proc_t p, user_addr_t scratch)
+ 	printf("owner Data: GPU addon %d files, %d written, %d same, %d failed (%d); GPUBundles stage %d, status %d, protected %d (%d)\n",
+ 	    native_gpu_addon_files, native_gpu_addon_written, native_gpu_addon_same, native_gpu_addon_failed, native_gpu_addon_error,
+ 	    native_gpu_addon_stage, native_gpu_addon_status, native_gpu_bundle_protected, native_gpu_bundle_protect_error);
++	extern void opd2513_log_putc(char c);
++	extern volatile uint32_t native_data_persist_state __attribute__((weak_import));
++	extern volatile uint32_t native_data_persist_header __attribute__((weak_import));
++	unsigned persist_state = &native_data_persist_state ? native_data_persist_state : 0xffu;
++	unsigned persist_header = &native_data_persist_header ? native_data_persist_header : 0xffu;
++	char line[192];
++	snprintf(line, sizeof(line),
++	    "[opd2513] gpu addon files=%d written=%d failed=%d error=%d stage=%d status=%d union=%d persist=%u header=%u\n",
++	    native_gpu_addon_files, native_gpu_addon_written, native_gpu_addon_failed, native_gpu_addon_error,
++	    native_gpu_addon_stage, native_gpu_addon_status, native_gpu_bundle_system_view, persist_state, persist_header);
++	for (const char *c = line; *c; ++c) {
++		opd2513_log_putc(*c);
++	}
+ }
+@@ -9950,6 +9965,7 @@ load_init_program(proc_t p)
  
  		if (is_release_suffix) {
  			printf("load_init_program: attempting to load /sbin/launchd\n");
@@ -37,6 +64,18 @@ index 6463d77..2db7dc4 100644
  			error = load_init_program_at_path(p, (user_addr_t)scratch_addr, "/sbin/launchd", init_envp);
  			if (!error) {
  				return;
+diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -2413,6 +2413,8 @@
+ 			}
+ 		}
+ 	}
++	extern void opd2513_gpu_process_trace(int pid, const char *name, int wait_status);
++	opd2513_gpu_process_trace(pid, p->p_comm, exitval);
+ 	KERNEL_DEBUG_CONSTANT_IST(KDEBUG_COMMON,
+ 	    BSDDBG_CODE(DBG_BSD_PROC, BSD_PROC_EXIT) | DBG_FUNC_START,
+ 	    pid, exitval, 0, 0, 0);
 diff --git a/osfmk/arm64/start.s b/osfmk/arm64/start.s
 index 65f527f..d9df334 100644
 --- a/osfmk/arm64/start.s
@@ -214,7 +253,7 @@ index fea9411..22ea59c 100644
  	if (c == '\n') {
  		uart_putc('\r');
  	}
-@@ -185,3 +187,1030 @@ serial_getc(void)
+@@ -185,3 +187,1047 @@ serial_getc(void)
  {
  	return uart_getc();
  }
@@ -418,6 +457,23 @@ index fea9411..22ea59c 100644
 +		opd_checkpoints[opd_cp_len++] = *s++;
 +	}
 +	opd_checkpoints[opd_cp_len] = '\0';
++}
++
++void
++opd2513_gpu_process_trace(int pid, const char *name, int wait_status)
++{
++	static uint32_t hits;
++	if (!name || (strcmp(name, "WindowServer") && strcmp(name, "loginwindow") &&
++	    strncmp(name, "MTLCompiler", 11) && strncmp(name, "MTLAssetUpgrader", 16))) {
++		return;
++	}
++	if (__atomic_fetch_add(&hits, 1u, __ATOMIC_RELAXED) >= 192u) {
++		return;
++	}
++	char line[128];
++	snprintf(line, sizeof(line), "[opd2513] gpu proc pid=%d name=%s event=%s wait=0x%x\n",
++	    pid, name, wait_status < 0 ? "exec" : "exit", wait_status < 0 ? 0u : (unsigned)wait_status);
++	opd_log_str(line);
 +}
 +
 +void

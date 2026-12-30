@@ -75,6 +75,14 @@ on:
         description: Accept this unit's GPU firmware even if its SHA-256 differs from the pinned 12+256 blobs
         type: boolean
         default: true
+      data_seed_cache_key:
+        description: Exact inputs cache for an existing macOS Data volume
+        type: string
+        default: ''
+      data_seed_sha256:
+        description: SHA-256 of the existing data.dbr
+        type: string
+        default: ''
       runner:
         description: GitHub-hosted runner label (macos-26, or macos-15 if macos-26 capacity is constrained)
         type: string
@@ -421,8 +429,11 @@ jobs:
           CACHE_NM_REF: ${{ inputs.nativemetal_ref }}
           CACHE_NM_ENABLED: ${{ inputs.enable_native_metal }}
           CACHE_CFG_HASH: ${{ hashFiles('device/board.toml', 'device/.github/workflows/macos-lab.yml', 'device/patches/ath12k/**', 'device/scripts/build-iceland-*.py', 'device/scripts/stage-iceland-firmware.py') }}
+          CACHE_XNU_PATCH_HASH: ${{ hashFiles('device/patches/xnu-12377/**') }}
           CACHE_RUNNER_OS: ${{ runner.os }}
           CACHE_RUNNER_LABEL: ${{ inputs.runner }}
+          CACHE_DATA_SEED_KEY: ${{ inputs.data_seed_cache_key }}
+          CACHE_DATA_SEED_SHA256: ${{ inputs.data_seed_sha256 }}
         run: |
           python3 - <<'PY'
           import os, re, tomllib
@@ -436,10 +447,16 @@ jobs:
           cfg_hash = sanitize(os.environ['CACHE_CFG_HASH'])
           os_name = sanitize(os.environ['CACHE_RUNNER_OS'])
           runner_label = sanitize(os.environ['CACHE_RUNNER_LABEL'])
+          seed_key = os.environ['CACHE_DATA_SEED_KEY']
+          seed_hash = os.environ['CACHE_DATA_SEED_SHA256']
+          if bool(seed_key) != bool(seed_hash) or (seed_hash and not re.fullmatch(r'[0-9a-f]{64}', seed_hash)):
+              raise SystemExit('Set the exact Data seed cache key and lowercase SHA-256 together')
           inputs_prefix = f'iceland-12g-inputs-v1-{os_name}-{runner_label}-{core_ref}-data{data_gib}-'
           inputs_data_prefix = f'{inputs_prefix}{nm_ref}-'
           inputs_key = f'{inputs_data_prefix}{cfg_hash}'
-          build_prefix = f'iceland-12g-build-v1-{os_name}-{runner_label}-{core_ref}-'
+          xnu_patch_hash = os.environ['CACHE_XNU_PATCH_HASH']
+          seed_cache_suffix = seed_hash or 'default'
+          build_prefix = f'iceland-12g-build-v2-{os_name}-{runner_label}-{core_ref}-{xnu_patch_hash}-{seed_cache_suffix}-'
           build_base = f'{build_prefix}{nm_ref}-nm{nm_enabled}-data{data_gib}-{cfg_hash}'
           with Path(os.environ['GITHUB_OUTPUT']).open('a', encoding='utf-8') as out:
               out.write(f'inputs_prefix={inputs_prefix}\n')
@@ -454,15 +471,25 @@ jobs:
         id: inputs-cache
         uses: actions/cache/restore@v4
         with:
-          key: ${{ steps.cache-meta.outputs.inputs_key }}
+          key: ${{ inputs.data_seed_cache_key || steps.cache-meta.outputs.inputs_key }}
           restore-keys: |
-            ${{ steps.cache-meta.outputs.inputs_data_prefix }}
-            ${{ steps.cache-meta.outputs.inputs_prefix }}
+            ${{ !inputs.data_seed_cache_key && steps.cache-meta.outputs.inputs_data_prefix || '' }}
+            ${{ !inputs.data_seed_cache_key && steps.cache-meta.outputs.inputs_prefix || '' }}
+          fail-on-cache-miss: ${{ inputs.data_seed_cache_key != '' }}
           path: |
             UniXNU/out/feeds
             UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/runtime/data.dbr
             device/.cache/firmware
             ~/Library/Caches/Homebrew
+
+      - name: Verify the existing Data seed before installation
+        if: inputs.data_seed_sha256 != ''
+        env:
+          EXPECTED_DATA_SHA256: ${{ inputs.data_seed_sha256 }}
+        run: |
+          set -euo pipefail
+          seed=UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/runtime/data.dbr
+          printf '%s  %s\n' "$EXPECTED_DATA_SHA256" "$seed" | shasum -a 256 -c -
 
       - name: Stage firmware and vendor DXE into the build tree
         run: |
@@ -662,7 +689,7 @@ jobs:
           python3 ../device/scripts/prepare-macos-install.py
 
       - name: Save build inputs
-        if: steps.inputs-cache.outputs.cache-hit != 'true'
+        if: inputs.data_seed_cache_key == '' && steps.inputs-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           key: ${{ steps.cache-meta.outputs.inputs_key }}
@@ -773,6 +800,29 @@ jobs:
         id: build-images
         working-directory: device
         run: scripts/package.sh --os macos-27 --uefi ../uefi-iceland
+
+      - name: Verify the boot diagnostics and Data seed
+        if: inputs.enable_turnip_metal
+        env:
+          EXPECTED_DATA_SHA256: ${{ inputs.data_seed_sha256 }}
+        run: |
+          python3 - <<'PY_CHECK'
+          import hashlib
+          import os
+          from pathlib import Path
+
+          target = Path('UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos')
+          kernel = (target / 'kernel/kernel.macho').read_bytes()
+          for marker in (b'[opd2513] gpu proc pid=', b'[opd2513] gpu addon files='):
+              if marker not in kernel:
+                  raise SystemExit(f'Kernel is missing the diagnostic marker {marker!r}')
+          wanted = os.environ['EXPECTED_DATA_SHA256']
+          if wanted:
+              with (target / 'runtime/data.dbr').open('rb') as seed:
+                  actual = hashlib.file_digest(seed, 'sha256').hexdigest()
+              if actual != wanted:
+                  raise SystemExit(f'Packaged Data seed SHA-256 changed to {actual}')
+          PY_CHECK
 
       - name: Save build outputs (complete)
         if: steps.build-images.outcome == 'success' && steps.build-cache.outputs.cache-hit != 'true'

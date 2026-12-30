@@ -10,6 +10,7 @@
 #include "GpuUserClient.h"
 
 #include <IOKit/IOLib.h>
+#include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOService.h>
 #include <kern/thread.h>
 #include <mach/mach_time.h>
@@ -386,6 +387,20 @@ extern "C" IOReturn iceland_turnip_start(
         return rc;
     }
 
+    // Attach walker before map() (GpuSpace::mapRuns requires attached_ == true);
+    // hardware CB0 TTBR0 switch happens below after all 12 kernel buffers are mapped.
+    GpuWalker walker{
+        &gTurnip.walker,
+        rootPa,
+        walkerFlush,
+        walkerStill,
+        walkerSettle,
+        walkerFault,
+        walkerDiscard,
+    };
+    rc = gTurnip.space.attach(walker);
+    if (rc) return rc;
+
     // 2. Reserve & map existing fixed kernel buffers (SQE, Ring0, Memptrs0, Pwrup, Scratch, ..., AQE) into GpuSpace
     //    at their exact existing IOVAs using their physical addresses directly.
     unsigned mappedCount = 0;
@@ -417,18 +432,6 @@ extern "C" IOReturn iceland_turnip_start(
     __asm__ volatile("dsb sy" ::: "memory");
     gTurnip.walker.tlbiAll();
     (void)cb;
-
-    GpuWalker walker{
-        &gTurnip.walker,
-        rootPa,
-        walkerFlush,
-        walkerStill,
-        walkerSettle,
-        walkerFault,
-        walkerDiscard,
-    };
-    rc = gTurnip.space.attach(walker);
-    if (rc) return rc;
 
     // 4. Configure and start TurnipMetal's GpuDevice.
     GpuDeviceConfig cfg{};

@@ -1444,7 +1444,7 @@ void run10(unsigned mode) {
         gpuWr(0x0009cu, 1u);                                       // A8XX_RBBM_CGC_P2S_TRIG_CMD
         bool hwcgOk = false;
         uint32_t p2s = 0;
-        for (unsigned p = 0; p < 1000u; ++p) {
+        for (unsigned hwcgPoll = 0; hwcgPoll < 1000u; ++hwcgPoll) {
             p2s = gpuRd(0x0009fu);                                 // A8XX_RBBM_CGC_P2S_STATUS
             if (p2s & 1u) { hwcgOk = true; break; }
             IODelay(1);
@@ -1548,6 +1548,7 @@ static void turnipLogLine(const char *s) {
     if (!s) return;
     while (*s) opd2513_log_putc(*s++);
 }
+extern "C" IOReturn native_adreno_new_user_client(IOService *, task_t, void *, UInt32, OSDictionary *, IOUserClient **, unsigned);
 extern "C" IOReturn iceland_gpu_new_user_client(IOService *service, task_t owningTask, void *securityID,
     UInt32 type, OSDictionary *properties, IOUserClient **handler, unsigned limit) {
     if (iceland_turnip_active()) {

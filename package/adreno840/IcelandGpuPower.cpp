@@ -957,7 +957,7 @@ static void gpuDcvsThread(void *, wait_result_t) {
     __atomic_store_n(&gGpuLivePerfLvl, cur, __ATOMIC_RELEASE);
     IOLog("iceland-gpu: SM8850P DCVS 120Hz on levels %u..%u (%u..%u MHz), start %u MHz\n", minLevel, topMax,
           ihf_gpu_levels[minLevel].khz / 1000, ihf_gpu_levels[topMax].khz / 1000, ihf_gpu_levels[cur].khz / 1000);
-    uint32_t frameDcvs = 0;
+    uint32_t frameDcvs = 1;
     (void)PE_parse_boot_argn("iceland-gpu-frame-dcvs", &frameDcvs, sizeof frameDcvs);
     __atomic_store_n(&gGpuFrameDcvs, frameDcvs == 1u, __ATOMIC_RELEASE);
     uint64_t gentleWakeTicks = 0, uiBurstTicks = 0, frameQuietTicks = 0;

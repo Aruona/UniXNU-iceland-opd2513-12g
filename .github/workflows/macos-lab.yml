@@ -397,7 +397,7 @@ jobs:
           CACHE_NM_REF: ${{ inputs.nativemetal_ref }}
           CACHE_NM_ENABLED: ${{ inputs.enable_native_metal }}
           CACHE_CFG_HASH: ${{ hashFiles('device/board.toml', 'device/.github/workflows/macos-lab.yml', 'device/patches/ath12k/**', 'device/package/**', 'device/overlays/**', 'device/scripts/build-iceland-*.py', 'device/scripts/stage-iceland-firmware.py') }}
-          CACHE_XNU_PATCH_HASH: ${{ hashFiles('device/patches/xnu-12377/**') }}
+          CACHE_XNU_PATCH_HASH: ${{ hashFiles('device/patches/xnu-12377/**', 'device/package/**', 'device/overlays/**') }}
           CACHE_RUNNER_OS: ${{ runner.os }}
           CACHE_RUNNER_LABEL: ${{ inputs.runner }}
           CACHE_DATA_SEED_KEY: ${{ inputs.data_seed_cache_key }}

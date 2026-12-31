@@ -127,28 +127,11 @@ jobs:
           path: UniXNU
           submodules: recursive
 
-      - name: Apply iceland-compatible ArmCpu symbol shims and GopFramebuffer (94af4914) overlays
+      - name: Apply iceland-compatible ArmCpu C4 idle and GopFramebuffer (94af4914) overlays
         run: |
           set -euo pipefail
-          if ! grep -q "armcpu_psci_idle_entries" UniXNU/drivers/ArmCpu/ArmCpu.cpp; then
-            cat >> UniXNU/drivers/ArmCpu/ArmCpu.cpp <<'EOF'
-
-          extern "C" {
-          volatile uint64_t armcpu_psci_idle_entries[8] = {};
-          volatile uint32_t armcpu_psci_idle_fails[8] = {};
-          volatile uint32_t armcpu_sleep_psci_entries = 0;
-          volatile uint32_t armcpu_sleep_psci_depth = 0;
-          static volatile uint32_t gIcelandPsciIdleHoldMask = 0;
-          void armcpu_psci_idle_hold (uint32_t bit, bool hold) {
-            if (hold) {
-              __atomic_fetch_or (&gIcelandPsciIdleHoldMask, bit, __ATOMIC_SEQ_CST);
-            } else {
-              __atomic_fetch_and (&gIcelandPsciIdleHoldMask, ~bit, __ATOMIC_SEQ_CST);
-            }
-          }
-          }
-          EOF
-          fi
+          git -C UniXNU/drivers/ArmCpu apply --check "$GITHUB_WORKSPACE/device/overlays/armcpu-iceland-c4.patch"
+          git -C UniXNU/drivers/ArmCpu apply "$GITHUB_WORKSPACE/device/overlays/armcpu-iceland-c4.patch"
           grep -q "armcpu_psci_idle_entries" UniXNU/drivers/ArmCpu/ArmCpu.cpp
           grep -q "armcpu_sleep_psci_control" UniXNU/drivers/ArmCpu/ArmCpu.cpp
           curl -fsSL --retry 5 "https://raw.githubusercontent.com/UniXNU/GopFramebuffer/94af4914/NativeGOPPresenter.cpp" -o UniXNU/drivers/GopFramebuffer/NativeGOPPresenter.cpp
@@ -157,7 +140,7 @@ jobs:
             echo "ERROR: GopFramebuffer still references native_legacy_gpu_bind" >&2
             exit 1
           fi
-          echo "Verified ArmCpu 3c8744fc + symbol shims and GopFramebuffer 94af4914 overlays"
+          echo "Verified ArmCpu 3c8744fc + optional C4 idle and GopFramebuffer 94af4914 overlays"
 
       - name: Check out shared Qualcomm sources (UniXNU-sheng)
         uses: actions/checkout@v4
@@ -413,7 +396,7 @@ jobs:
           CACHE_CORE_REF: ${{ inputs.core_ref }}
           CACHE_NM_REF: ${{ inputs.nativemetal_ref }}
           CACHE_NM_ENABLED: ${{ inputs.enable_native_metal }}
-          CACHE_CFG_HASH: ${{ hashFiles('device/board.toml', 'device/.github/workflows/macos-lab.yml', 'device/patches/ath12k/**', 'device/scripts/build-iceland-*.py', 'device/scripts/stage-iceland-firmware.py') }}
+          CACHE_CFG_HASH: ${{ hashFiles('device/board.toml', 'device/.github/workflows/macos-lab.yml', 'device/patches/ath12k/**', 'device/package/**', 'device/overlays/**', 'device/scripts/build-iceland-*.py', 'device/scripts/stage-iceland-firmware.py') }}
           CACHE_XNU_PATCH_HASH: ${{ hashFiles('device/patches/xnu-12377/**') }}
           CACHE_RUNNER_OS: ${{ runner.os }}
           CACHE_RUNNER_LABEL: ${{ inputs.runner }}

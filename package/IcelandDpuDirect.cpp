@@ -766,8 +766,9 @@ extern "C" bool iceland_dpu_direct_start(uint64_t panel_pa, uint32_t width, uint
         ubwcStaticSelfTest(ubwcMode);
     }
     uint32_t dfpsHz = 0;
-    if (PE_parse_boot_argn("dpu-dfps", &dfpsHz, sizeof dfpsHz) && dfpsHz == 144u) {
-        (void)iceland_dpu_dfps_set(144u);
+    if (PE_parse_boot_argn("dpu-dfps", &dfpsHz, sizeof dfpsHz) &&
+        (dfpsHz == 120u || dfpsHz == 144u)) {
+        (void)iceland_dpu_dfps_set(dfpsHz);
     }
     return gDpu.live;
 }

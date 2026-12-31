@@ -34,6 +34,7 @@ void opd2513_log_putc(char c);
 #include "IcelandGmu.h"
 #include "IcelandCmdDb.h"
 #include "IcelandHfi.h"
+#include "IcelandGpuCadence.h"
 #include "AdrenoHfi.h"
 #include "AdrenoPM4.h"
 
@@ -888,6 +889,11 @@ static volatile uint64_t gGpuInputBoostUntil = 0;
 static volatile uint32_t gGpuSleepLocked = 0;
 static volatile uint32_t gGpuSleepParked = 0;
 static volatile uint32_t gGpuDcvsReady = 0;
+static IcelandGpuCadence gGpuCadence;
+static uint32_t gGpuFrameDcvs = 0;
+static uint64_t gGpuPresentedFrame = 0;
+static uint32_t gGpuSlowCadence = 0;
+static uint32_t gGpuQuietScene = 0;
 static bool gpuDcvsVoteRaw(uint32_t level, uint32_t bw) {
     if (bw > 11u) bw = 11u;
     uint32_t vote[3] = {1, level, bw};
@@ -951,7 +957,11 @@ static void gpuDcvsThread(void *, wait_result_t) {
     __atomic_store_n(&gGpuLivePerfLvl, cur, __ATOMIC_RELEASE);
     IOLog("iceland-gpu: SM8850P DCVS 120Hz on levels %u..%u (%u..%u MHz), start %u MHz\n", minLevel, topMax,
           ihf_gpu_levels[minLevel].khz / 1000, ihf_gpu_levels[topMax].khz / 1000, ihf_gpu_levels[cur].khz / 1000);
-    uint64_t gentleWakeTicks = 0, uiBurstTicks = 0;
+    uint32_t frameDcvs = 0;
+    (void)PE_parse_boot_argn("iceland-gpu-frame-dcvs", &frameDcvs, sizeof frameDcvs);
+    __atomic_store_n(&gGpuFrameDcvs, frameDcvs == 1u, __ATOMIC_RELEASE);
+    uint64_t gentleWakeTicks = 0, uiBurstTicks = 0, frameQuietTicks = 0;
+    nanoseconds_to_absolutetime(70ull * NSEC_PER_MSEC, &frameQuietTicks);
     nanoseconds_to_absolutetime(48ull * NSEC_PER_MSEC, &gentleWakeTicks);
     nanoseconds_to_absolutetime(500ull * NSEC_PER_MSEC, &uiBurstTicks);
     uint64_t lastBusy = gpuDcvsBusyTicks(), lastT = mach_absolute_time(), idleSince = lastT;
@@ -1005,6 +1015,8 @@ static void gpuDcvsThread(void *, wait_result_t) {
                 __atomic_store_n(&gGpuLivePerfLvl, cur, __ATOMIC_RELEASE);
             }
             __atomic_store_n(&gGpuLiveBusyPct, 0u, __ATOMIC_RELEASE);
+            __atomic_store_n(&gGpuQuietScene, 0u, __ATOMIC_RELAXED);
+            __atomic_store_n(&gGpuPresentedFrame, 0u, __ATOMIC_RELEASE);
             IOLog("[iceland-gpu] sleep park L%u(%uMHz) bw=%u (ok=%u)\n",
                   cur, ihf_gpu_levels[cur].khz / 1000u, sleepBw, ok ? 1u : 0u);
             __atomic_store_n(&gGpuSleepParked, 1u, __ATOMIC_RELEASE);
@@ -1090,7 +1102,12 @@ static void gpuDcvsThread(void *, wait_result_t) {
         gBusySmoothQ4 = (gBusySmoothQ4 * 3u + (clampedBusy << 4)) >> 2;
         const uint32_t smoothBusy = (gBusySmoothQ4 + 8u) >> 4;
         __atomic_store_n(&gGpuLiveBusyPct, smoothBusy, __ATOMIC_RELEASE);
-        const bool uiBurstActive = (t < uiBurstUntil);
+        const bool inputActive = (t < __atomic_load_n(&gGpuInputBoostUntil, __ATOMIC_ACQUIRE));
+        const uint64_t presented = __atomic_load_n(&gGpuPresentedFrame, __ATOMIC_ACQUIRE);
+        const bool quietScene = IcelandGpuCadence::quiet(t, presented, frameQuietTicks,
+            __atomic_load_n(&gGpuSlowCadence, __ATOMIC_RELAXED) != 0u, inputActive, pending, smoothBusy, pmPoll);
+        __atomic_store_n(&gGpuQuietScene, quietScene, __ATOMIC_RELAXED);
+        const bool uiBurstActive = t < uiBurstUntil && !quietScene;
         // Keep CPU clusters boosted during genuine sustained GPU workloads or active UI bursts,
         // raising the gate in PowerSave/Balanced so light video/UI compositing does not wake CPU rails.
         if (&iceland_gpu_activity_notify) {
@@ -1157,7 +1174,6 @@ static void gpuDcvsThread(void *, wait_result_t) {
         const bool perfMax = (perfMode >= 3u);
         uint32_t top = (thermalTop < topMax) ? thermalTop : topMax;
         if (lpmOn && uiFloorLvl < top) top = uiFloorLvl;
-        const bool inputActive = (t < __atomic_load_n(&gGpuInputBoostUntil, __ATOMIC_ACQUIRE));
         const bool uiActive = inputActive || (uiBurstActive && smoothBusy >= 12u);
         static uint64_t sPerfMaxGpuHoldUntil = 0;
         if (perfMax && (smoothBusy >= 15u || (uiBurstActive && smoothBusy >= 12u))) {
@@ -1652,8 +1668,11 @@ void gpuThread(void *argument, wait_result_t) {
                 const uint32_t curMhz = curLvl < IHF_GPU_LEVELS ? (ihf_gpu_levels[curLvl].khz / 1000u) : 0u;
                 char line[360];
                 snprintf(line, sizeof line,
-                         "[gpu] live t=%us mhz=%u(L%u,bw=%u) busy=%u%% sub=%u(+%u) ret=%u opens=%u ext=%u(sel=%u,st=0x%x) opener=%s irq=%u fat=0x%x\n",
-                         tick * 3u, curMhz, curLvl, gM6.t.bw_index, busyPct > 100u ? 100u : busyPct,
+                         "[gpu] live t=%us mhz=%u(L%u,bw=%u) busy=%u%% quiet=%u sub=%u(+%u) ret=%u opens=%u ext=%u(sel=%u,st=0x%x) opener=%s irq=%u fat=0x%x\n",
+                         tick * 3u, curMhz, curLvl,
+                         __atomic_load_n(&gGpuDcvsReady, __ATOMIC_ACQUIRE)
+                             ? __atomic_load_n(&gGpuLiveBwLvl, __ATOMIC_ACQUIRE) : gM6.t.bw_index,
+                         busyPct > 100u ? 100u : busyPct, __atomic_load_n(&gGpuQuietScene, __ATOMIC_RELAXED),
                          sub, dSub, ret, d.opens,
                          d.ext_entries, d.ext_selector, d.ext_status,
                          d.opener[0], (unsigned)gIrqCount, (unsigned)gIrqFatalStatus);
@@ -1710,6 +1729,16 @@ extern "C" void iceland_gpu_sleep(bool entering) {
         // Briefly allow DCVS thread to restore BW9 before backlight turns on.
         IOSleep(4);
     }
+}
+
+extern "C" void iceland_gpu_note_presented_frame(uint64_t timestamp, uint64_t period) {
+    // The internal display's workloop is the only writer.
+    if (!__atomic_load_n(&gGpuFrameDcvs, __ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&gGpuSleepLocked, __ATOMIC_ACQUIRE)) return;
+    if (!__atomic_load_n(&gGpuPresentedFrame, __ATOMIC_ACQUIRE)) gGpuCadence = {};
+    const bool slow = gGpuCadence.noteFrame(timestamp, period);
+    __atomic_store_n(&gGpuSlowCadence, slow, __ATOMIC_RELAXED);
+    __atomic_store_n(&gGpuPresentedFrame, timestamp, __ATOMIC_RELEASE);
 }
 
 extern "C" void iceland_gpu_input_boost(uint32_t ms) {

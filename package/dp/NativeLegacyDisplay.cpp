@@ -341,6 +341,7 @@ extern "C" bool iceland_dpu_ubwc_ws_on(void) __attribute__((weak_import));
 extern "C" uint32_t iceland_dpu_ubwc_gen(uint64_t pa0,uint64_t paLast) __attribute__((weak_import));
 extern "C" uint32_t iceland_dpu_ubwc_map(unsigned slot,uint64_t pa0,uint64_t paLast,uint32_t *outGen,uint64_t *outPa) __attribute__((weak_import));
 extern "C" bool iceland_dpu_flushed(void) __attribute__((weak_import));
+extern "C" void iceland_gpu_note_presented_frame(uint64_t timestamp, uint64_t period) __attribute__((weak_import));
 extern "C" bool iceland_dpu_faulted(void) __attribute__((weak_import));
 extern "C" uint32_t iceland_dpu_panel_iova(void) __attribute__((weak_import));
 extern "C" bool iceland_dpu_refresh_probe(void) __attribute__((weak_import));
@@ -1640,6 +1641,10 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         gpuTraceEvent(GpuTraceDisplayLatch,0,traceId(latchRequest),flush,ns,shownSlot,pendingSlot);
         const bool pending=icelandDpu?(flush!=0u):((flush&0x3)!=0), late=ns>=50000000ull;
         if(pending && !late){armLatchTimer(false);return;}
+        if(!pending && !late && !dpOut && icelandDpu && pendingSlot>=0 && vsyncInterval &&
+           &iceland_gpu_note_presented_frame) {
+            iceland_gpu_note_presented_frame(latchNow,vsyncInterval);
+        }
         if(native_latch::finishLatch(gopVsyncPll,pending,late,latchNow,vsyncPllAnchor,latchCoarseWake)==native_latch::LatchOutcome::CoarseOvershoot) {
             ++latchCoarseOvershoots;
             __atomic_store_n(&native_legacy_latch_stats[2],latchCoarseOvershoots,__ATOMIC_RELAXED);
